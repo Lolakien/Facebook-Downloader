@@ -221,3 +221,22 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Machine-local inputs, downloads, history and browser data
+/.codex/
+/local/
+/downloads/
+/playwright-report/
+/test-results/
+*.sqlite*
+*.db*
+*.har
+*.log
+*.part
+*.cookies
+*cookie*.txt
+*cookie*.json
+*storage_state*.json
+*session*.json
+*.env
+.env.*

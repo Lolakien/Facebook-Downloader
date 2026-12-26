@@ -1,0 +1,184 @@
+"""Browser tests intercept all page traffic and never contact Facebook."""
+
+import io
+import os
+import tempfile
+import unittest
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from PIL import Image
+from playwright.async_api import async_playwright
+
+from facebook_downloader.browser import StopRun, collect, login
+from facebook_downloader.cli import run
+from facebook_downloader.media import photo
+from facebook_downloader.model import History, Media
+
+GRID_PAGE = """
+<main style="height:1900px">
+  <h1>Example</h1>
+  <header><a href="/photo.php?fbid=987">Avatar</a></header>
+  <div role="navigation"><a href="/reel/999">Unrelated</a></div>
+  <div id="grid"></div>
+</main>
+<script>
+let n=1;
+function render(){
+  grid.innerHTML = '<a href="/reel/'+n+'/">Video</a>'+
+    '<a href="/reel/'+n+'/?ref=foo">duplicate</a>'+
+    '<a href="/photo/?fbid='+n+'">Photo</a>';
+}
+render();
+addEventListener('scroll',()=>{
+ if(n<4){
+   n++;
+   document.querySelector('main').style.height=(1900+n*500)+'px';
+   setTimeout(render,20);
+ }
+});
+</script>
+"""
+
+
+class BrowserTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.history = History(Path(tmp.name))
+        self.addCleanup(self.history.close)
+        pw = await async_playwright().start()
+        self.addAsyncCleanup(pw.stop)
+        browser = await pw.chromium.launch(
+            headless=True, executable_path=os.environ.get("TEST_CHROMIUM")
+        )
+        self.addAsyncCleanup(browser.close)
+        self.context = await browser.new_context()
+        self.addAsyncCleanup(self.context.close)
+        self.html = GRID_PAGE
+        self.status = 200
+        out = io.BytesIO()
+        Image.new("RGB", (640, 480)).save(out, "PNG")
+        self.body = out.getvalue()
+
+        async def fixture(route):
+            if route.request.resource_type == "image":
+                await route.fulfill(content_type="image/png", body=self.body)
+            else:
+                await route.fulfill(
+                    status=self.status, content_type="text/html", body=self.html
+                )
+
+        await self.context.route("**/*", fixture)
+
+    async def test_recycled_grid_and_reused_login(self):
+        await self.context.add_cookies(
+            [
+                {
+                    "name": "c_user",
+                    "value": "fixture",
+                    "domain": ".facebook.com",
+                    "path": "/",
+                }
+            ]
+        )
+        with patch("builtins.input", return_value="") as prompt:
+            await login(self.context)
+            for tab in ("reels_tab", "photos"):
+                source = Media(tab, "5")
+                items, reason = await collect(
+                    self.context, source, self.history, delay=0.12, idle_limit=3
+                )
+                self.assertEqual(reason, "idle")
+                self.assertEqual([i.id for i, _ in items], ["1", "2", "3", "4"])
+                self.assertEqual(self.history.items(source), items)
+            prompt.assert_called_once()
+            self.assertEqual(len(self.context.pages), 1)
+
+    async def test_scan_limit(self):
+        records, reason = await collect(
+            self.context, Media("photos", "5"), self.history, limit=2, delay=0.12
+        )
+        self.assertEqual(reason, "limit")
+        self.assertEqual(len(records), 2)
+
+    async def test_login_required(self):
+        with patch("builtins.input", return_value=""), self.assertRaises(StopRun):
+            await login(self.context)
+
+    async def test_blocked(self):
+        self.status = 429
+        with self.assertRaises(StopRun):
+            await collect(self.context, Media("reels_tab", "5"), self.history)
+        self.assertFalse(self.context.pages)
+
+    async def test_empty_grid_is_not_success(self):
+        self.html = "<main>No items</main>"
+        with self.assertRaisesRegex(ValueError, "No matching"):
+            await collect(
+                self.context,
+                Media("photos", "5"),
+                self.history,
+                idle_limit=2,
+                delay=0.02,
+            )
+
+    async def test_viewer_download(self):
+        self.html = """<div role="dialog"><img src="https://static.fbcdn.net/photo.png"
+        srcset="https://static.fbcdn.net/large.png 1600w" width="640"></div>"""
+        response = AsyncMock()
+        response.status = 200
+        response.ok = True
+        response.headers = {"content-type": "image/png"}
+        response.body.return_value = self.body
+        request = AsyncMock()
+        request.get.return_value = response
+        ctx = SimpleNamespace(new_page=self.context.new_page, request=request)
+        output = await photo(ctx, Media("photo", "8"), "Example", self.history.output)
+        self.assertEqual(output.name, "Example-640x480-8.png")
+        self.assertEqual(
+            request.get.call_args.args[0], "https://static.fbcdn.net/large.png"
+        )
+        response.dispose.assert_awaited_once()
+
+    async def test_cli_scan_two_tabs_then_resume(self):
+        await self.context.add_cookies(
+            [
+                {
+                    "name": "c_user",
+                    "value": "fixture",
+                    "domain": ".facebook.com",
+                    "path": "/",
+                }
+            ]
+        )
+
+        @asynccontextmanager
+        async def local_session():
+            yield self.context
+
+        args = SimpleNamespace(limit=1, resume=False, name=None, scan_only=True)
+        targets = [Media("reels_tab", "12"), Media("photos", "34")]
+        with (
+            patch("facebook_downloader.cli.session", local_session),
+            patch("builtins.input", return_value="") as prompt,
+        ):
+            self.assertEqual(await run(args, targets, self.history), 0)
+            prompt.assert_called_once()
+            urls = [f.read_text().strip() for f in self.history.output.glob("*.txt")]
+            self.assertCountEqual(
+                urls, [Media("reel", "1").url, Media("photo", "1").url]
+            )
+            args.scan_only = False
+            args.resume = True
+            with (
+                patch("facebook_downloader.cli.check_dependencies"),
+                patch("facebook_downloader.cli.download", return_value=0) as worker,
+                patch("facebook_downloader.cli.collect") as scan,
+            ):
+                self.assertEqual(await run(args, targets, self.history), 0)
+                self.assertEqual(worker.await_count, 2)
+                scan.assert_not_called()
+                self.assertEqual(prompt.call_count, 2)

@@ -1,0 +1,249 @@
+"""Download into staging, validate the file, then publish it atomically."""
+
+import asyncio
+import json
+import re
+import shutil
+import subprocess
+from http.cookiejar import Cookie
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+
+from PIL import Image
+from yt_dlp import YoutubeDL
+from yt_dlp.utils import DownloadError
+
+from .browser import StopRun, check_access
+from .model import ROOT, clean_name, parse_link
+
+
+class QuietLogger:
+    # yt-dlp errors may contain signed links. Only report classified failures.
+    def debug(self, message):
+        pass
+
+    def warning(self, message):
+        pass
+
+    def error(self, message):
+        pass
+
+
+def scoped_session(ydl, cookies):
+    for c in cookies:
+        domain = c["domain"].lower()
+        if domain.lstrip(".") not in {
+            "facebook.com",
+            "www.facebook.com",
+            "m.facebook.com",
+        }:
+            continue
+        expires = int(c["expires"]) if c["expires"] > 0 else None
+        ydl.cookiejar.set_cookie(
+            Cookie(
+                version=0,
+                name=c["name"],
+                value=c["value"],
+                port=None,
+                port_specified=False,
+                domain=domain,
+                domain_specified=domain.startswith("."),
+                domain_initial_dot=domain.startswith("."),
+                path=c["path"],
+                path_specified=True,
+                secure=True,
+                expires=expires,
+                discard=True,
+                comment=None,
+                comment_url=None,
+                rest={},
+            )
+        )
+
+
+def video_quality(path):
+    probe = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height:format=duration",
+            "-of",
+            "json",
+            str(path),
+        ],
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    info = json.loads(probe.stdout)
+    stream = info["streams"][0]
+    side = min(stream["width"], stream["height"])
+    if side <= 0 or float(info["format"]["duration"]) <= 0:
+        raise ValueError("Invalid video")
+    return f"{side}p"
+
+
+def publish(path, output, name, quality, item):
+    dest = output / f"{clean_name(name)}-{quality}-{item.id}{path.suffix.lower()}"
+    # Preserve user files, including files restored from a different history.
+    if dest.exists() or dest.is_symlink():
+        raise FileExistsError("Destination already exists")
+    path.replace(dest)
+    return dest
+
+
+def reel(item, name, output, cookies, stop):
+    def progress(_):
+        if stop.is_set():
+            raise StopRun("Queue stopped.")
+
+    with TemporaryDirectory(dir=output) as temp:
+        opts = {
+            "outtmpl": str(Path(temp) / "media.%(ext)s"),
+            "noplaylist": True,
+            "format": "bestvideo+bestaudio/best",
+            "merge_output_format": "mp4/mkv",
+            "quiet": True,
+            "noprogress": True,
+            "logger": QuietLogger(),
+            "cachedir": False,
+            "socket_timeout": 30,
+            "retries": 2,
+            "fragment_retries": 2,
+            "progress_hooks": [progress],
+            "skip_unavailable_fragments": False,
+        }
+        try:
+            with YoutubeDL(opts) as ydl:
+                scoped_session(ydl, cookies)
+                data = ydl.extract_info(item.url, download=True)
+        except DownloadError as exc:
+            msg = str(exc).lower()
+            if re.search(r"\b429\b|checkpoint|rate limit|too many requests", msg):
+                raise StopRun(
+                    "Facebook limited access. Stop and retry later."
+                ) from None
+            if "login" in msg or "log in" in msg or "sign in" in msg:
+                raise ValueError("Reel requires access or login") from None
+            if re.search(r"\b40[34]\b", msg):
+                raise ValueError("Reel HTTP 403/404") from None
+            raise ValueError("yt-dlp extraction or download failed") from None
+        if not data or str(data.get("id")) != item.id:
+            raise ValueError("Unexpected video ID")
+        files = [
+            p
+            for p in Path(temp).glob("media.*")
+            if p.suffix in (".mp4", ".mkv", ".webm", ".mov")
+        ]
+        if len(files) != 1:
+            raise ValueError("Missing or ambiguous video output")
+        path = files[0]
+        return publish(
+            path,
+            output,
+            name or data.get("uploader") or "Facebook",
+            video_quality(path),
+            item,
+        )
+
+
+VIEWER = r"""() => {
+ const modal = document.querySelector('[role="dialog"]');
+ const root = modal || document.querySelector('[role="main"],main') || document.body;
+ const candidates = Array.from(root.querySelectorAll('img')).filter(img => {
+    const r=img.getBoundingClientRect();
+    return img.complete && img.naturalWidth && img.naturalHeight &&
+        Math.max(r.width,r.height)>=180 && r.width>0 && r.height>0 &&
+        r.right>0 && r.left<innerWidth && r.bottom>0 && r.top<innerHeight &&
+        !img.closest('a[href], [role="navigation"], [role="complementary"]');
+ }).sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight);
+ if (!candidates.length) return null;
+ const img=candidates[0];
+ const choices=[{url:img.currentSrc||img.src,width:img.naturalWidth}];
+ for (const part of img.srcset.split(',')) {
+    const [url,w]=part.trim().split(/\s+/);
+    if (/^\d+w$/.test(w)) choices.push({url,width:parseInt(w)});
+ }
+ return choices.sort((a,b)=>b.width-a.width);
+}"""
+
+
+def image_host(url):
+    p = urlsplit(url)
+    return (
+        p.scheme == "https"
+        and p.hostname
+        and p.hostname.endswith((".fbcdn.net", ".fbsbx.com"))
+        and not p.username
+        and not p.password
+        and p.port in (None, 443)
+    )
+
+
+def save_image(body, name, item, output):
+    with TemporaryDirectory(dir=output) as temp:
+        path = Path(temp) / "image"
+        path.write_bytes(body)
+        with Image.open(path) as im:
+            ext = {
+                "JPEG": "jpg",
+                "PNG": "png",
+                "WEBP": "webp",
+                "AVIF": "avif",
+                "GIF": "gif",
+            }.get(im.format)
+            if not ext:
+                raise ValueError("Unsupported image format")
+            quality = f"{im.width}x{im.height}"
+            im.load()
+        path = path.rename(path.with_suffix("." + ext))
+        return publish(path, output, name or "Facebook", quality, item)
+
+
+async def photo(context, item, name, output):
+    page = await context.new_page()
+    try:
+        response = await page.goto(item.url, wait_until="domcontentloaded")
+        await check_access(page, response)
+        for _ in range(40):
+            choices = await page.evaluate(VIEWER)
+            if choices:
+                break
+            await asyncio.sleep(0.4)
+        await check_access(page)
+        if parse_link(page.url) != item or not choices:
+            raise ValueError("Cannot confirm photo viewer and ID")
+        for choice in choices:
+            url = choice["url"]
+            if not image_host(url):
+                continue
+            res = await context.request.get(
+                url, headers={"Referer": ROOT + "/"}, max_redirects=0, timeout=30000
+            )
+            try:
+                if res.status == 429:
+                    raise StopRun("Image server rate limit. Retry later.")
+                if res.ok and res.headers.get("content-type", "").lower().startswith(
+                    "image/"
+                ):
+                    return await asyncio.to_thread(
+                        save_image, await res.body(), name, item, output
+                    )
+            finally:
+                await res.dispose()
+        raise ValueError("No valid direct image response")
+    finally:
+        await page.close()
+
+
+def check_dependencies():
+    for tool in ("ffmpeg", "ffprobe"):
+        if not shutil.which(tool):
+            raise StopRun(
+                f"{tool} is required for Reels. Install FFmpeg and reopen the terminal."
+            )

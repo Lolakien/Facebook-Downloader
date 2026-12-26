@@ -1,1 +1,61 @@
-# Facebook-Downloader
+# Facebook Downloader
+
+Bản CLI thử nghiệm cho Windows, dùng với nội dung bạn được phép tải và khi có quyền thu thập tự động. Không có GUI. Các bài kiểm thử tự động dùng dữ liệu mô phỏng và video cục bộ. Cần xác minh lại trên Facebook với tài khoản của bạn.
+
+## Cài đặt lần đầu bằng PowerShell
+
+Yêu cầu Python 3.11 trở lên. Chạy trong thư mục chứa các dự án.
+
+```powershell
+git clone https://github.com/Lolakien/Facebook-Downloader.git
+Set-Location Facebook-Downloader
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\python.exe -m playwright install chromium
+Get-Command ffmpeg, ffprobe
+```
+
+Nếu thiếu FFmpeg, cài bằng `winget install --id Gyan.FFmpeg -e`, sau đó mở lại PowerShell trong thư mục dự án và kiểm tra lại hai lệnh. Chỉ tải ảnh hoặc quét URL thì không cần FFmpeg.
+
+Để cập nhật bản đã clone, chạy `git pull --ff-only origin main` trên nhánh `main`, sau đó chạy lại hai lệnh cài gói và Chromium.
+
+## Kiểm thử
+
+```powershell
+$python = ".\.venv\Scripts\python.exe"
+& $python -m unittest discover -v
+$reels = Read-Host "URL Reels Tab"
+$photos = Read-Host "URL Photos Tab"
+& $python -m facebook_downloader --limit 3 $reels $photos
+```
+
+Dán từng URL khi PowerShell hỏi. Hỗ trợ hai dạng tab `profile.php?id=...&sk=reels_tab` và `profile.php?id=...&sk=photos`. Có thể thay bằng một URL đơn dạng `/reel/ID` hoặc `/photo.php?fbid=ID`. Khi gõ URL trực tiếp trong lệnh PowerShell, đặt URL trong dấu nháy để giữ ký tự `&`.
+
+1. Đăng nhập thủ công trong cửa sổ Chromium vừa mở. Hoàn tất xác minh nếu có. Chờ trang chủ tải xong.
+2. Quay lại PowerShell và nhấn Enter **một lần**. Giữ cửa sổ trình duyệt mở cho tới khi lệnh kết thúc.
+3. Với hai tab có đủ dữ liệu, lần thử mới sẽ chọn 3 Reel và 3 ảnh. Kiểm tra kết quả `Selected=6 Saved=6 Skipped=0 Errors=0`, mở file và so sánh ID với URL. Nếu chạy lại, các file đã lưu được tính vào `Skipped`.
+4. Kiểm tra đúng người đăng, âm thanh nếu video có tiếng, chất lượng và ID. Nếu có lỗi, chia sẻ mã lỗi và số đếm đã ẩn thông tin riêng tư. Đừng gửi cookie, mã đăng nhập, CSDL, URL ảnh tạm hay dữ liệu cá nhân vào issue công khai.
+
+## Quét và tải hàng loạt
+
+Mỗi dòng bên dưới là một lệnh độc lập. Chọn lệnh phù hợp. Mỗi lần chạy bắt đầu một phiên đăng nhập mới.
+
+```powershell
+# Chỉ thu thập và xuất URL theo từng tab vào downloads
+& $python -m facebook_downloader --scan-only $reels $photos
+
+# Tải những mục còn thiếu từ danh sách đã lưu, không quét lại
+& $python -m facebook_downloader --resume $reels $photos
+
+# Quét lại và tải tất cả các mục tìm thấy, bỏ qua file đã hoàn tất
+& $python -m facebook_downloader $reels $photos
+```
+
+- Mỗi nguồn được quét rồi xử lý theo thứ tự nhập. Tối đa 3 Reel đồng thời. Ảnh được mở từng trang rồi tải trực tiếp từ CDN theo phiên bản lớn nhất tìm được trong trình xem ảnh. Có thể chỉ định tên bằng `--name "Demo"` và thư mục bằng `--output "D:\Media"`.
+- Tên file có dạng `Demo-1080p-123.mp4` hoặc `Demo-2048x1365-456.jpg`. Video lấy cạnh ngắn từ ffprobe. Ảnh lấy kích thước pixel từ Pillow. Khi thiếu tên, chương trình dùng tên dự phòng. Không ghi đè file đã có cùng tên.
+- SQLite trong `downloads/history.sqlite3` lưu nguồn, ID, tên và kết quả theo từng thư mục đầu ra. Chương trình kiểm tra sự tồn tại và kích thước file trước khi bỏ qua. Dùng Ctrl+C để dừng. `--resume` khởi động lại các mục chưa hoàn tất từ đầu file. Nếu bị ngắt lúc quét, chạy lại lệnh thường để tìm cả các mục chưa thấy.
+- `limit` nghĩa là đã đủ số mục yêu cầu, tính cả mục đã tải. Khi dùng `--resume`, giới hạn chỉ tính các mục còn thiếu. `idle` nghĩa là đã tới cuối trang và nhiều lần không thấy ID mới. `stalled` nghĩa là trang không tiến triển. Hai trạng thái cuối đều không chứng minh đã lấy đủ. Tab Photos có thể gồm ảnh được gắn thẻ và không tự duyệt từng album con.
+- Khi hết phiên hoặc gặp giới hạn truy cập, kiểm tra tài khoản trong Facebook và chỉ chạy lại khi được phép. Chương trình không tự giải xác minh. Nếu không lấy được ảnh hoặc Reel, giao diện Facebook, quyền truy cập hoặc khả năng tương thích của yt-dlp có thể là nguyên nhân.
+- Trình duyệt dùng context tạm thời. yt-dlp nhận thông tin phiên Facebook trong bộ nhớ theo từng đợt tải Reel. Ứng dụng không lưu mật khẩu, không xuất cookie ra file. Đóng context cục bộ không đảm bảo thu hồi phiên phía Facebook. Không commit dữ liệu tải về hoặc lịch sử cá nhân, đặc biệt khi chọn thư mục đầu ra tùy chỉnh.
+
+Mã thoát `0` khi hoàn thành không có lỗi được phát hiện, `1` khi có mục lỗi hay quét bị đình trệ, `2` khi sai tham số hoặc phải dừng và `130` khi người dùng ngắt.
