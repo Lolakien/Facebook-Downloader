@@ -31,14 +31,14 @@ $photos = Read-Host "URL Photos Tab"
 
 Dán từng URL khi PowerShell hỏi. Hỗ trợ hai dạng tab `profile.php?id=...&sk=reels_tab` và `profile.php?id=...&sk=photos`. Có thể thay bằng một URL đơn dạng `/reel/ID` hoặc `/photo.php?fbid=ID`. Khi gõ URL trực tiếp trong lệnh PowerShell, đặt URL trong dấu nháy để giữ ký tự `&`.
 
-1. Đăng nhập thủ công trong cửa sổ Chromium vừa mở. Hoàn tất xác minh nếu có. Chờ trang chủ tải xong.
-2. Quay lại PowerShell và nhấn Enter **một lần**. Giữ cửa sổ trình duyệt mở cho tới khi lệnh kết thúc.
+1. Lần đầu, đăng nhập và xác minh trực tiếp trong Chromium nếu Facebook yêu cầu. Nếu Facebook cho chọn giữ đăng nhập trên máy cá nhân, hãy bật tùy chọn này. Không nhập mật khẩu vào PowerShell.
+2. Chương trình tự nhận biết khi đăng nhập xong và chạy tiếp, không cần nhấn Enter. Giữ Chromium mở đến khi lệnh kết thúc. Lần sau, chương trình tự dùng lại phiên còn hiệu lực. Khi cần đăng nhập lại, chương trình chờ tối đa 10 phút lúc khởi động.
 3. Với hai tab có đủ dữ liệu, lần thử mới sẽ chọn 3 Reel và 3 ảnh. Kiểm tra kết quả `Selected=6 Saved=6 Skipped=0 Errors=0`, mở file và so sánh ID với URL. Nếu chạy lại, các file đã lưu được tính vào `Skipped`.
 4. Kiểm tra đúng người đăng, âm thanh nếu video có tiếng, chất lượng và ID. Nếu có lỗi, chia sẻ mã lỗi và số đếm đã ẩn thông tin riêng tư. Đừng gửi cookie, mã đăng nhập, CSDL, URL ảnh tạm hay dữ liệu cá nhân vào issue công khai.
 
 ## Quét và tải hàng loạt
 
-Mỗi dòng bên dưới là một lệnh độc lập. Chọn lệnh phù hợp. Mỗi lần chạy bắt đầu một phiên đăng nhập mới.
+Mỗi dòng bên dưới là một lệnh độc lập. Chọn lệnh phù hợp.
 
 ```powershell
 # Chỉ thu thập và xuất URL theo từng tab vào downloads
@@ -54,8 +54,8 @@ Mỗi dòng bên dưới là một lệnh độc lập. Chọn lệnh phù hợp
 - Mỗi nguồn được quét rồi xử lý theo thứ tự nhập. Tối đa 3 Reel đồng thời. Ảnh được mở từng trang rồi tải trực tiếp từ CDN theo phiên bản lớn nhất tìm được trong trình xem ảnh. Có thể chỉ định tên bằng `--name "Demo"` và thư mục bằng `--output "D:\Media"`.
 - Tên file có dạng `Demo-1080p-123.mp4` hoặc `Demo-2048x1365-456.jpg`. Video lấy cạnh ngắn từ ffprobe. Ảnh lấy kích thước pixel từ Pillow. Khi thiếu tên, chương trình dùng tên dự phòng. Không ghi đè file đã có cùng tên.
 - SQLite trong `downloads/history.sqlite3` lưu nguồn, ID, tên và kết quả theo từng thư mục đầu ra. Chương trình kiểm tra sự tồn tại và kích thước file trước khi bỏ qua. Dùng Ctrl+C để dừng. `--resume` khởi động lại các mục chưa hoàn tất từ đầu file. Nếu bị ngắt lúc quét, chạy lại lệnh thường để tìm cả các mục chưa thấy.
-- `limit` nghĩa là đã đủ số mục yêu cầu, tính cả mục đã tải. Khi dùng `--resume`, giới hạn chỉ tính các mục còn thiếu. `idle` nghĩa là đã tới cuối trang và nhiều lần không thấy ID mới. `stalled` nghĩa là trang không tiến triển. Hai trạng thái cuối đều không chứng minh đã lấy đủ. Tab Photos có thể gồm ảnh được gắn thẻ và không tự duyệt từng album con.
+- `limit` nghĩa là đã đủ số mục yêu cầu, tính cả mục đã tải. Khi dùng `--resume`, giới hạn chỉ tính các mục còn thiếu. `idle` nghĩa là đã tới cuối trang và nhiều lần không thấy ID mới. `stalled` nghĩa là trang không tiến triển. Hai trạng thái cuối đều không chứng minh đã lấy đủ. Chương trình chờ danh sách đầu trang ổn định khoảng một giây (tối đa khoảng ba giây chờ) trước khi chọn ID. Facebook vẫn có thể đổi thứ tự giữa các lần quét. Tab Photos có thể gồm ảnh được gắn thẻ và không tự duyệt từng album con.
 - Khi hết phiên hoặc gặp giới hạn truy cập, kiểm tra tài khoản trong Facebook và chỉ chạy lại khi được phép. Chương trình không tự giải xác minh. Nếu không lấy được ảnh hoặc Reel, giao diện Facebook, quyền truy cập hoặc khả năng tương thích của yt-dlp có thể là nguyên nhân.
-- Trình duyệt dùng context tạm thời. yt-dlp nhận thông tin phiên Facebook trong bộ nhớ theo từng đợt tải Reel. Ứng dụng không lưu mật khẩu, không xuất cookie ra file. Đóng context cục bộ không đảm bảo thu hồi phiên phía Facebook. Không commit dữ liệu tải về hoặc lịch sử cá nhân, đặc biệt khi chọn thư mục đầu ra tùy chỉnh.
+- Chromium lưu phiên trong hồ sơ riêng tại `%LOCALAPPDATA%\FacebookDownloader\Chromium`. Chỉ chạy một lệnh tại một thời điểm. Giữ thư mục này riêng tư. Để quên phiên trên máy, đóng ứng dụng rồi đổi tên thư mục Chromium này. Đăng xuất trong Facebook nếu muốn thu hồi phiên. yt-dlp nhận thông tin phiên Facebook trong bộ nhớ theo từng đợt tải Reel. Ứng dụng không lưu mật khẩu, không xuất cookie ra file. Đóng context cục bộ không đảm bảo thu hồi phiên phía Facebook. Không commit dữ liệu tải về hoặc lịch sử cá nhân, đặc biệt khi chọn thư mục đầu ra tùy chỉnh.
 
 Mã thoát `0` khi hoàn thành không có lỗi được phát hiện, `1` khi có mục lỗi hay quét bị đình trệ, `2` khi sai tham số hoặc phải dừng và `130` khi người dùng ngắt.

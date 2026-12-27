@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, patch
 from PIL import Image
 from playwright.async_api import async_playwright
 
-from facebook_downloader.browser import StopRun, collect, login
+from facebook_downloader.browser import StopRun, collect, login, session
 from facebook_downloader.cli import run
 from facebook_downloader.media import photo
 from facebook_downloader.model import History, Media
@@ -94,7 +94,7 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(reason, "idle")
                 self.assertEqual([i.id for i, _ in items], ["1", "2", "3", "4"])
                 self.assertEqual(self.history.items(source), items)
-            prompt.assert_called_once()
+            prompt.assert_not_called()
             self.assertEqual(len(self.context.pages), 1)
 
     async def test_scan_limit(self):
@@ -106,7 +106,69 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_login_required(self):
         with patch("builtins.input", return_value=""), self.assertRaises(StopRun):
-            await login(self.context)
+            await login(self.context, timeout=0)
+
+    async def test_sign_in_and_restart_without_enter(self):
+        async def fixture(route):
+            await route.fulfill(content_type="text/html", body="<main>Home</main>")
+
+        with (
+            patch(
+                "facebook_downloader.browser.profile_path",
+                return_value=self.history.output / "test-profile",
+            ),
+            patch("builtins.input") as prompt,
+        ):
+            for first in (True, False):
+                async with session(
+                    headless=True, executable_path=os.getenv("TEST_CHROMIUM")
+                ) as ctx:
+                    await ctx.route("**/*", fixture)
+                    if first:
+                        import asyncio
+                        import time
+
+                        task = asyncio.create_task(login(ctx, timeout=4, interval=0.05))
+                        await ctx.pages[0].wait_for_selector("main")
+                        await asyncio.sleep(0.1)
+                        self.assertFalse(task.done())
+                        await ctx.add_cookies(
+                            [
+                                {
+                                    "name": "c_user",
+                                    "value": "fixture",
+                                    "domain": ".facebook.com",
+                                    "path": "/",
+                                    "expires": time.time() + 3600,
+                                }
+                            ]
+                        )
+                        await task
+                    else:
+                        await login(ctx, timeout=1)
+                        self.html = '<main><input type="password"></main>'
+                        await ctx.unroute("**/*")
+                        await ctx.route(
+                            "**/*",
+                            lambda route: route.fulfill(
+                                content_type="text/html", body=self.html
+                            ),
+                        )
+                        with self.assertRaises(StopRun):
+                            await login(ctx, timeout=0)
+            prompt.assert_not_called()
+
+    async def test_late_tiles_precede_initial_results(self):
+        for tab, url in (("photos", "/photo.php?fbid="), ("reels_tab", "/reel/")):
+            self.html = f"""<main><a href="{url}3">old</a></main>
+            <script>setTimeout(() => document.querySelector('main')
+            .insertAdjacentHTML('afterbegin','<a href="{url}1">new</a>'), 80)</script>"""
+            source = Media(tab, "5")
+            records, _ = await collect(
+                self.context, source, self.history, limit=1, delay=0.06
+            )
+            self.assertEqual([item.id for item, _ in records], ["1"])
+            self.assertEqual(self.history.items(source), records)
 
     async def test_blocked(self):
         self.status = 429
@@ -166,7 +228,7 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
             patch("builtins.input", return_value="") as prompt,
         ):
             self.assertEqual(await run(args, targets, self.history), 0)
-            prompt.assert_called_once()
+            prompt.assert_not_called()
             urls = [f.read_text().strip() for f in self.history.output.glob("*.txt")]
             self.assertCountEqual(
                 urls, [Media("reel", "1").url, Media("photo", "1").url]
@@ -181,4 +243,4 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await run(args, targets, self.history), 0)
                 self.assertEqual(worker.await_count, 2)
                 scan.assert_not_called()
-                self.assertEqual(prompt.call_count, 2)
+                prompt.assert_not_called()

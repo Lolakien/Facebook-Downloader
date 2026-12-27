@@ -73,7 +73,9 @@ async def download(context, history, jobs):
                 stop.set()
             except Exception as exc:  # noqa: BLE001 - isolate a failed item, never log private URLs
                 print(f"Failed {item.id}: {brief(exc)}", flush=True)
-                if isinstance(exc, BrowserError) and not context.browser.is_connected():
+                if isinstance(exc, BrowserError) and (
+                    context.browser is None or not context.browser.is_connected()
+                ):
                     errors.append(StopRun("Browser disconnected."))
                     stop.set()
                 if (
@@ -151,7 +153,7 @@ async def run(args, targets, history):
 
 def main(argv=None):
     p = argparse.ArgumentParser(
-        description="Download authorized Facebook Reels and Photos in one temporary session."
+        description="Download authorized Facebook Reels and Photos using a dedicated local Chromium profile."
     )
     p.add_argument(
         "urls", nargs="*", help="Quoted profile.php tab or single reel/photo links"
