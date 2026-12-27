@@ -61,6 +61,13 @@ def clean_name(name):
     return " ".join(name.split())[:70].strip(" .") or "Facebook"
 
 
+def scan_key(source):
+    # Old tab scans may include unrelated page links. Retain the media table
+    # for deduplication without resuming unverified legacy candidates.
+    prefix = "grid-v1:" if source.kind in TABS else ""
+    return prefix + target_url(source)
+
+
 class History:
     def __init__(self, output: Path):
         output.mkdir(parents=True, exist_ok=True)
@@ -85,14 +92,14 @@ class History:
                 )
                 self.db.execute(
                     "INSERT OR IGNORE INTO sources VALUES(?,?,?)",
-                    (target_url(source), item.kind, item.id),
+                    (scan_key(source), item.kind, item.id),
                 )
 
     def items(self, source):
         rows = self.db.execute(
             """SELECT kind,id,name FROM sources JOIN media USING(kind,id)
                                   WHERE source=? ORDER BY sources.rowid""",
-            (target_url(source),),
+            (scan_key(source),),
         )
         return [(Media(kind, mid), name) for kind, mid, name in rows]
 

@@ -105,21 +105,77 @@ async def login(context, *, timeout=600, interval=0.5):
         await asyncio.sleep(interval)
 
 
-# Keep only links inside the current tab's main content. Capture each viewport
-# before scrolling because React may recycle the same grid nodes.
-GRID = r"""() => {
+# Re-evaluate the tab on every pass because React can replace its grid nodes.
+GRID = r"""kind => {
     const root = document.querySelector('[role="main"],main');
-    if (!root) return {links: [], busy:true, title:''};
-    const links = Array.from(root.querySelectorAll('a[href]'))
-        .filter(a => !a.closest('[role="navigation"],[role="complementary"],[role="dialog"],header'))
-        .map(a => a.href);
-    return {links, busy:!!root.querySelector('[role="progressbar"],[aria-busy="true"]'),
+    const empty = {links: [], busy:false, title:'', boundary:false, bottom:0};
+    if (!root) return empty;
+    const excluded = '[role="navigation"],[role="complementary"],[role="dialog"],header,aside,footer,[hidden],[aria-hidden="true"],[role="banner"]';
+    const visible = n => !n.closest(excluded) && n.getClientRects().length > 0;
+    const label = n => (n.getAttribute('aria-label') || n.innerText || '')
+        .trim().toLowerCase().replace(/\s+/g,' ');
+    const photo = kind === 'photo';
+    const target = photo ? /^(?:photos?|ảnh|hình ảnh|tất cả ảnh|all photos)(?:$|\s|[(:])/ :
+        /^(?:reels?|thước phim|video reels)(?:$|\s|[(:])/;
+    const other = photo ? /^(?:reels?|thước phim|video|videos)(?:$|\s|[(:])/ :
+        /^(?:photos?|ảnh|hình ảnh)(?:$|\s|[(:])/;
+    const suggested = /^(?:friends|mutual friends|people you may know|suggested|recommended|more reels|related reels|you may also like|explore|discover|bạn bè|bạn chung|những người bạn có thể quen biết|những người bạn có thể biết|có thể bạn quen|người bạn có thể biết|những người bạn có thể quen|gợi ý|đề xuất|có thể bạn thích|khám phá|reels khác|reels gợi ý|thước phim khác)(?:$|\s|[(:])/;
+    const after = (node, ref) => !!(ref.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const headings = [...root.querySelectorAll('h2,h3,h4,[role="heading"]:not(h1),[role="region"][aria-label],section[aria-label],[role="grid"][aria-label],[role="tabpanel"][aria-label]')]
+        .filter(n => visible(n) && !n.closest('a,[role="tablist"]'));
+    const start = headings.find(n => target.test(label(n)) && !suggested.test(label(n)));
+    const headingBreak = n => n.matches('h2,h3,[role="heading"]') &&
+        !target.test(label(n)) && !n.closest('[role="gridcell"]');
+    const end = headings.find(n => (!start || after(n,start)) &&
+        (suggested.test(label(n)) || other.test(label(n))));
+    const matches = a => {
+        let u;
+        try { u = new URL(a.href); } catch { return false; }
+        if (!['facebook.com','www.facebook.com','m.facebook.com'].includes(u.hostname)) return false;
+        return photo ? (/^\/photo(?:\.php)?\/?$/.test(u.pathname) && u.searchParams.has('fbid')) ||
+            /^\/[^/]+\/photos\/(?:[^/]+\/)?\d+\/?$/.test(u.pathname) :
+            /^\/reels?\/\d+\/?$/.test(u.pathname);
+    };
+    const candidates = [...root.querySelectorAll('a[href]')].filter(a =>
+        visible(a) && matches(a) && (!start || after(a,start)) &&
+        (!end || after(end,a)) && !a.closest('[role="article"],article,[role="feed"]'));
+    if (!candidates.length) return empty;
+    const first = candidates[0];
+    if (!start && !first.closest('[role="grid"],[role="tabpanel"]')) return empty;
+    const nextHeading = headings.find(n => after(n,first) && headingBreak(n));
+    let grid = first.closest('[role="grid"],[role="tabpanel"],section,[role="region"]');
+    if (!grid || !root.contains(grid)) {
+        if (!start) return empty;
+        // Facebook also renders plain div grids. Find the smallest wrapper
+        // containing the tab heading and its first tile.
+        grid = start;
+        while (grid !== root && !grid.contains(first)) grid = grid.parentElement;
+    }
+    const gridLabel = (grid.getAttribute('aria-label') || '').trim().toLowerCase();
+    if (suggested.test(gridLabel) || other.test(gridLabel)) return empty;
+    if (grid === root) {
+        // A heading can be a sibling of the actual gallery.
+        let group = first;
+        while (group.parentElement !== root && !group.parentElement.contains(start))
+            group = group.parentElement;
+        if (group === first && !nextHeading && !end) return empty;
+        if (group !== first) grid = group;
+    }
+    const tiles = candidates.filter(a => grid.contains(a) && (!nextHeading || after(nextHeading,a)));
+    const next = candidates.find(a => !grid.contains(a) && after(a,grid));
+    const boundary = !!(end || next || nextHeading);
+    const bottom = Math.max(...tiles.map(a => a.getBoundingClientRect().bottom));
+    const busy = grid.matches('[aria-busy="true"]') || [...grid.querySelectorAll('[role="progressbar"],[aria-busy="true"]')]
+        .some(n => visible(n) && (!end || after(end,n)) && (!nextHeading || after(nextHeading,n)));
+    return {links:tiles.map(a=>a.href), busy, bottom, boundary,
             title:root.querySelector('h1')?.innerText?.split('\n')[0] || ''};
 }"""
-SCROLL = r"""() => {
+SCROLL = r"""({bottom,boundary}) => {
     const doc = document.scrollingElement;
     const atEnd = doc.scrollTop + innerHeight >= doc.scrollHeight - 5;
-    window.scrollBy(0, Math.floor(innerHeight * 0.8));
+    const step = Math.floor(innerHeight * 0.8);
+    if (boundary && bottom <= innerHeight + 5) return true;
+    window.scrollBy(0, boundary ? Math.min(step, Math.ceil(bottom-innerHeight)) : step);
     return atEnd;
 }"""
 
@@ -130,7 +186,7 @@ async def initial_grid(page, kind, limit, delay):
     stable = 0
     for attempt in range(13):
         await check_access(page)
-        snapshot = await page.evaluate(GRID)
+        snapshot = await page.evaluate(GRID, kind)
         ids = dict.fromkeys(
             item
             for link in snapshot["links"]
@@ -159,7 +215,8 @@ async def collect(
         response = await page.goto(target_url(source), wait_until="domcontentloaded")
         await check_access(page, response)
         await page.locator('[role="main"],main').first.wait_for(timeout=20000)
-        snapshot = await initial_grid(page, TABS[source.kind], limit, delay)
+        kind = TABS[source.kind]
+        snapshot = await initial_grid(page, kind, limit, delay)
         while True:
             title = name or snapshot["title"] or f"Profile_{source.id}"
             fresh = []
@@ -175,7 +232,14 @@ async def collect(
                 print(f"{source.kind}: {len(seen)} unique (+{len(fresh)})", flush=True)
             if limit and len(seen) >= limit:
                 return list(seen.items()), "limit"
-            at_end = await page.evaluate(SCROLL)
+            at_end = (
+                await page.evaluate(
+                    SCROLL,
+                    {"bottom": snapshot["bottom"], "boundary": snapshot["boundary"]},
+                )
+                if snapshot["links"] and (fresh or snapshot["bottom"] >= 0)
+                else True
+            )
             idle = idle + 1 if at_end and not fresh and not snapshot["busy"] else 0
             stalled = 0 if fresh else stalled + 1
             if idle >= idle_limit or stalled >= 5 * idle_limit:
@@ -183,9 +247,11 @@ async def collect(
                     raise ValueError(
                         "No matching links in the main grid. Check tab, login and visibility."
                     )
+                if idle >= idle_limit and snapshot["boundary"]:
+                    return list(seen.items()), "grid-end"
                 return list(seen.items()), "idle" if idle >= idle_limit else "stalled"
             await asyncio.sleep(delay)
             await check_access(page)
-            snapshot = await page.evaluate(GRID)
+            snapshot = await page.evaluate(GRID, kind)
     finally:
         await page.close()

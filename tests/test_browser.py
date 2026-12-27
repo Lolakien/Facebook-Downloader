@@ -22,7 +22,7 @@ GRID_PAGE = """
   <h1>Example</h1>
   <header><a href="/photo.php?fbid=987">Avatar</a></header>
   <div role="navigation"><a href="/reel/999">Unrelated</a></div>
-  <div id="grid"></div>
+  <div id="grid" role="grid"></div>
 </main>
 <script>
 let n=1;
@@ -160,8 +160,8 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_late_tiles_precede_initial_results(self):
         for tab, url in (("photos", "/photo.php?fbid="), ("reels_tab", "/reel/")):
-            self.html = f"""<main><a href="{url}3">old</a></main>
-            <script>setTimeout(() => document.querySelector('main')
+            self.html = f"""<main><div role="grid"><a href="{url}3">old</a></div></main>
+            <script>setTimeout(() => document.querySelector('[role=grid]')
             .insertAdjacentHTML('afterbegin','<a href="{url}1">new</a>'), 80)</script>"""
             source = Media(tab, "5")
             records, _ = await collect(
@@ -250,7 +250,7 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
 
         from facebook_downloader.browser import collect as scan
 
-        self.html = """<main><h1>Demo</h1><div id="tiles"></div></main>
+        self.html = """<main><h1>Demo</h1><div id="tiles" role="grid"></div></main>
         <script>
         let base = 0;
         function render() {
@@ -301,3 +301,61 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await run(args, [source], self.history), 0)
             self.assertEqual(video.call_count, 1891)
             collector.assert_awaited_once()
+
+    async def test_stop_before_recommendations_on_both_tabs(self):
+        for tab, title, url, count, footer in (
+            ("photos", "Ảnh", "/photo.php?fbid=", 127, "Bạn bè"),
+            ("reels_tab", "Reels", "/reel/", 160, "People you may know"),
+        ):
+            tiles = "".join(f'<a href="{url}{i}">tile</a>' for i in range(1, count + 1))
+            self.html = f"""<meta charset="utf-8"><main>
+            <a href="{url}9000">cover</a><h2>{title}</h2>
+            <div>{tiles}</div>
+            <h2>{footer}</h2><a href="{url}9001">friend</a>
+            <div role="heading">Những người bạn có thể biết</div>
+            <a href="{url}9002">suggestion</a>
+            <h2>Reels</h2><a href="{url}9003">thumbnail</a>
+            <div style="height:9000px"></div></main>
+            <script>window.scrollBy = () => {{throw Error('entered footer')}}</script>"""
+            source = Media(tab, "71")
+            records, reason = await collect(
+                self.context, source, self.history, delay=0.01, idle_limit=2
+            )
+            self.assertEqual(reason, "grid-end")
+            self.assertEqual([int(i.id) for i, _ in records], list(range(1, count + 1)))
+            self.assertEqual(self.history.items(source), records)
+
+    async def test_grid_excludes_sibling_without_heading(self):
+        self.html = """<main><div role="grid"><a href="/photo/?fbid=7">Photo</a></div>
+            <div><a href="/photo/?fbid=99">Suggestion</a></div></main>"""
+        items, reason = await collect(
+            self.context, Media("photos", "72"), self.history, delay=0.01, idle_limit=2
+        )
+        self.assertEqual(reason, "grid-end")
+        self.assertEqual([i.id for i, _ in items], ["7"])
+
+    async def test_no_gallery_does_not_collect_suggestions(self):
+        self.html = """<main><h2>Friends</h2><div role="grid">
+            <a href="/photo/?fbid=99">Suggestion</a></div></main>"""
+        with self.assertRaisesRegex(ValueError, "No matching"):
+            await collect(
+                self.context,
+                Media("photos", "73"),
+                self.history,
+                delay=0.01,
+                idle_limit=2,
+            )
+
+    async def test_wait_for_last_tile_before_footer(self):
+        self.html = """<main><h2>Photos</h2><div role="grid" id="tiles">
+        <a href="/photo/?fbid=1">one</a></div>
+        <h2>Friends</h2><a href="/photo/?fbid=99">friend</a></main>
+        <script>
+        setTimeout(()=>tiles.insertAdjacentHTML('beforeend',
+          '<a href="/photo/?fbid=2">two</a>'),150);
+        </script>"""
+        records, reason = await collect(
+            self.context, Media("photos", "74"), self.history, delay=0.03, idle_limit=6
+        )
+        self.assertEqual(reason, "grid-end")
+        self.assertEqual([i.id for i, _ in records], ["1", "2"])

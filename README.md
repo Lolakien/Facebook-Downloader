@@ -71,3 +71,13 @@ python -m facebook_downloader $reels $photos
 ```
 
 Đối chiếu số ID duy nhất theo từng tab. Khi kết thúc bình thường, kiểm tra tổng `Saved` và `Skipped` bằng `Selected` và `Errors=0`. Số này chỉ bao gồm mục tìm thấy. Nếu quá trình quét bị ngắt hoặc báo `stalled`, chạy lại lệnh trên để tìm thêm ID. Nếu đã quét hết hai tab và chỉ cần tải các mục còn thiếu, dùng `python -m facebook_downloader --resume $reels $photos` với cùng thư mục đầu ra.
+
+## Phạm vi quét Photos và Reels
+
+Trình quét tìm lưới media theo cấu trúc trang và tiêu đề tiếng Việt hoặc tiếng Anh. Khi phát hiện khối khác ở dưới, ứng dụng chờ lưới ngừng bổ sung ID trước khi báo `grid-end`. Mốc này không đảm bảo đã lấy đủ. Nếu giao diện khác hoặc không xác định được lưới, hãy kiểm tra bằng lệnh sau trước khi tải.
+
+```powershell
+python -m facebook_downloader --scan-only $photos $reels
+```
+
+So sánh số lượng từng tab và các URL cuối trong hai file TXT với Facebook. Sau khi cập nhật từ bản quét toàn trang, cần quét lại từng tab trước khi dùng `--resume`. Danh sách chờ cũ có thể chứa nội dung gợi ý nên được giữ riêng. Các file đã tải vẫn được kiểm tra để bỏ qua. Chương trình không xóa file đã tải nhầm.

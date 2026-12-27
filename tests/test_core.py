@@ -80,6 +80,21 @@ class Storage(unittest.TestCase):
             path.unlink()
             self.assertFalse(reopened.done(item))
 
+    def test_legacy_scan_is_not_resumed_but_files_are_reused(self):
+        item = Media("reel", "5")
+        self.history.add(self.source, "Demo", [item, Media("reel", "8")])
+        file = self.folder / "5.mp4"
+        file.write_bytes(b"fixture")
+        self.history.finish(item, file)
+        with self.history.db:
+            self.history.db.execute(
+                "UPDATE sources SET source=?", (target_url(self.source),)
+            )
+        self.assertEqual(self.history.items(self.source), [])
+        self.history.add(self.source, "Demo", [item])
+        self.assertEqual(self.history.items(self.source), [(item, "Demo")])
+        self.assertTrue(self.history.done(item))
+
     def test_large_scan(self):
         items = [Media("reel", str(n)) for n in range(2000)]
         self.history.add(self.source, "Demo", items + items)
