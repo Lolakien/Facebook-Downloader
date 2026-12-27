@@ -2,20 +2,23 @@
 
 import argparse
 import asyncio
+import heapq
 import sqlite3
 import threading
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 
 from playwright.async_api import Error as BrowserError
+from playwright.async_api import TimeoutError as BrowserTimeout
 
 from .browser import StopRun, collect, login, session
-from .media import check_dependencies, photo, reel
+from .media import TemporaryFailure, check_dependencies, photo, reel
 from .model import ROOT, TABS, History, parse_link
 
 
 def brief(exc):
-    if type(exc) is ValueError:
+    if type(exc) in (ValueError, TemporaryFailure):
         reason = str(exc)
         if reason.startswith(
             (
@@ -35,10 +38,34 @@ def brief(exc):
     return type(exc).__name__
 
 
+RETRY_DELAYS = (2, 5, 10)
+
+
+def retryable(exc):
+    if isinstance(
+        exc, (TemporaryFailure, BrowserTimeout, TimeoutError, ConnectionError)
+    ):
+        return True
+    if isinstance(exc, BrowserError):
+        return any(
+            code in str(exc)
+            for code in (
+                "ERR_TIMED_OUT",
+                "ERR_CONNECTION_RESET",
+                "ERR_CONNECTION_CLOSED",
+                "ERR_NETWORK_CHANGED",
+                "ECONNRESET",
+                "ETIMEDOUT",
+            )
+        )
+    return False
+
+
 async def download(context, history, jobs):
-    queue = asyncio.Queue()
-    for item, name in jobs:
-        queue.put_nowait((item, name))
+    pending = deque(enumerate(jobs))
+    retries = []
+    loop = asyncio.get_running_loop()
+    halted = asyncio.Event()
     if not jobs:
         return 0
     is_video = jobs[0][0].kind == "reel"
@@ -51,8 +78,22 @@ async def download(context, history, jobs):
 
     async def worker():
         nonlocal completed
-        while not stop.is_set() and not queue.empty():
-            item, name = queue.get_nowait()
+        while not stop.is_set() and (pending or retries):
+            # Claim a due retry, otherwise keep processing new items.
+            if retries and (not pending or retries[0][0] <= loop.time()):
+                due, index, attempt, item, name = heapq.heappop(retries)
+                remaining = due - loop.time()
+                if remaining > 0:
+                    try:
+                        await asyncio.wait_for(halted.wait(), remaining)
+                        return
+                    except TimeoutError:
+                        if stop.is_set():
+                            return
+            else:
+                index, (item, name) = pending.popleft()
+                attempt = 0
+            path = None
             try:
                 print(f"Start {item.kind} {item.id}", flush=True)
                 if is_video:
@@ -71,22 +112,27 @@ async def download(context, history, jobs):
                 if not stop.is_set():
                     errors.append(exc)
                 stop.set()
-            except Exception as exc:  # noqa: BLE001 - isolate a failed item, never log private URLs
-                print(f"Failed {item.id}: {brief(exc)}", flush=True)
+                halted.set()
+            except Exception as exc:  # noqa: BLE001 - isolate item failures, never log signed URLs.
+                if stop.is_set():
+                    return
                 if isinstance(exc, BrowserError) and (
                     context.browser is None or not context.browser.is_connected()
                 ):
                     errors.append(StopRun("Browser disconnected."))
                     stop.set()
-                if (
-                    is_video
-                    and brief(exc) == "Reel requires access or login"
-                    and not any(
-                        c["name"] == "c_user" for c in await context.cookies(ROOT)
+                    halted.set()
+                elif path is None and retryable(exc) and attempt < len(RETRY_DELAYS):
+                    delay = RETRY_DELAYS[attempt]
+                    heapq.heappush(
+                        retries, (loop.time() + delay, index, attempt + 1, item, name)
                     )
-                ):
-                    errors.append(StopRun("Session expired. Start again to log in."))
-                    stop.set()
+                    print(
+                        f"Retry {item.id} {attempt + 1}/{len(RETRY_DELAYS)} in {delay}s: {brief(exc)}",
+                        flush=True,
+                    )
+                else:
+                    print(f"Failed {item.id}: {brief(exc)}", flush=True)
 
     try:
         await asyncio.gather(

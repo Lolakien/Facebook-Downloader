@@ -59,3 +59,15 @@ Mỗi dòng bên dưới là một lệnh độc lập. Chọn lệnh phù hợp
 - Chromium lưu phiên trong hồ sơ riêng tại `%LOCALAPPDATA%\FacebookDownloader\Chromium`. Chỉ chạy một lệnh tại một thời điểm. Giữ thư mục này riêng tư. Để quên phiên trên máy, đóng ứng dụng rồi đổi tên thư mục Chromium này. Đăng xuất trong Facebook nếu muốn thu hồi phiên. yt-dlp nhận thông tin phiên Facebook trong bộ nhớ theo từng đợt tải Reel. Ứng dụng không lưu mật khẩu, không xuất cookie ra file. Đóng context cục bộ không đảm bảo thu hồi phiên phía Facebook. Không commit dữ liệu tải về hoặc lịch sử cá nhân, đặc biệt khi chọn thư mục đầu ra tùy chỉnh.
 
 Mã thoát `0` khi hoàn thành không có lỗi được phát hiện, `1` khi có mục lỗi hay quét bị đình trệ, `2` khi sai tham số hoặc phải dừng và `130` khi người dùng ngắt.
+
+## Auto Retry và kiểm thử toàn bộ tab
+
+Mỗi mục gặp lỗi tạm thời (chưa xác nhận được ảnh và ID, timeout mạng, một số lỗi máy chủ) được thử lại tối đa 3 lần sau khi chờ ít nhất 2, 5 và 10 giây. Trong lúc chờ, hàng đợi vẫn xử lý các mục khác. Dòng `Retry` cho biết lần thử tiếp theo. Chỉ lỗi cuối cùng mới tính vào `Errors`. Khi gặp giới hạn 429 hoặc yêu cầu xác minh, chương trình dừng. Kiểm tra quyền truy cập trước khi tiếp tục.
+
+Trong PowerShell với môi trường ảo đang bật và hai biến URL đã khai báo, bỏ `--limit` để quét và tải lần lượt toàn bộ hai tab.
+
+```powershell
+python -m facebook_downloader $reels $photos
+```
+
+Đối chiếu số ID duy nhất theo từng tab. Khi kết thúc bình thường, kiểm tra tổng `Saved` và `Skipped` bằng `Selected` và `Errors=0`. Số này chỉ bao gồm mục tìm thấy. Nếu quá trình quét bị ngắt hoặc báo `stalled`, chạy lại lệnh trên để tìm thêm ID. Nếu đã quét hết hai tab và chỉ cần tải các mục còn thiếu, dùng `python -m facebook_downloader --resume $reels $photos` với cùng thư mục đầu ra.

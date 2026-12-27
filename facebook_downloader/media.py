@@ -18,6 +18,10 @@ from .browser import StopRun, check_access
 from .model import ROOT, clean_name, parse_link
 
 
+class TemporaryFailure(ValueError):
+    """A fresh attempt can recover without changing access permissions."""
+
+
 class QuietLogger:
     # yt-dlp errors may contain signed links. Only report classified failures.
     def debug(self, message):
@@ -113,8 +117,9 @@ def reel(item, name, output, cookies, stop):
             "logger": QuietLogger(),
             "cachedir": False,
             "socket_timeout": 30,
-            "retries": 2,
-            "fragment_retries": 2,
+            "retries": 0,
+            "fragment_retries": 0,
+            "extractor_retries": 0,
             "progress_hooks": [progress],
             "skip_unavailable_fragments": False,
         }
@@ -129,9 +134,18 @@ def reel(item, name, output, cookies, stop):
                     "Facebook limited access. Stop and retry later."
                 ) from None
             if "login" in msg or "log in" in msg or "sign in" in msg:
-                raise ValueError("Reel requires access or login") from None
+                raise StopRun(
+                    "Reel requires login. Check access before resuming."
+                ) from None
+            if re.search(r"\b401\b|verification required|confirm your identity", msg):
+                raise StopRun("Facebook verification required.") from None
             if re.search(r"\b40[34]\b", msg):
                 raise ValueError("Reel HTTP 403/404") from None
+            if re.search(
+                r"\b(408|500|502|503|504)\b|timed? ?out|connection reset|temporarily unavailable|incomplete read",
+                msg,
+            ):
+                raise TemporaryFailure("yt-dlp temporary download failure") from None
             raise ValueError("yt-dlp extraction or download failed") from None
         if not data or str(data.get("id")) != item.id:
             raise ValueError("Unexpected video ID")
@@ -209,6 +223,8 @@ async def photo(context, item, name, output):
     page = await context.new_page()
     try:
         response = await page.goto(item.url, wait_until="domcontentloaded")
+        if response and response.status in (408, 500, 502, 503, 504):
+            raise TemporaryFailure(f"HTTP {response.status}")
         await check_access(page, response)
         for _ in range(40):
             choices = await page.evaluate(VIEWER)
@@ -217,7 +233,8 @@ async def photo(context, item, name, output):
             await asyncio.sleep(0.4)
         await check_access(page)
         if parse_link(page.url) != item or not choices:
-            raise ValueError("Cannot confirm photo viewer and ID")
+            raise TemporaryFailure("Cannot confirm photo viewer and ID")
+        temporary = False
         for choice in choices:
             url = choice["url"]
             if not image_host(url):
@@ -228,6 +245,12 @@ async def photo(context, item, name, output):
             try:
                 if res.status == 429:
                     raise StopRun("Image server rate limit. Retry later.")
+                if res.status in (401, 403):
+                    raise StopRun(
+                        "Image access denied. Check permissions before resuming."
+                    )
+                if res.status in (408, 500, 502, 503, 504):
+                    temporary = True
                 if res.ok and res.headers.get("content-type", "").lower().startswith(
                     "image/"
                 ):
@@ -236,6 +259,8 @@ async def photo(context, item, name, output):
                     )
             finally:
                 await res.dispose()
+        if temporary:
+            raise TemporaryFailure("No valid direct image response")
         raise ValueError("No valid direct image response")
     finally:
         await page.close()

@@ -244,3 +244,60 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(worker.await_count, 2)
                 scan.assert_not_called()
                 prompt.assert_not_called()
+
+    async def test_full_profile_scan_download_and_resume(self):
+        import contextlib
+
+        from facebook_downloader.browser import collect as scan
+
+        self.html = """<main><h1>Demo</h1><div id="tiles"></div></main>
+        <script>
+        let base = 0;
+        function render() {
+          tiles.innerHTML = Array.from({length:10}, (_,i) =>
+            '<a href="/reel/'+(base+i+1)+'/">Video</a>').join('')+
+            '<a href="/reel/'+(base+1)+'/">Duplicate</a>';
+        }
+        render();
+        window.scrollBy = () => {base = Math.min(1880, base+10); render()};
+        </script>"""
+        source = Media("reels_tab", "91")
+        args = SimpleNamespace(limit=None, resume=False, name=None, scan_only=False)
+
+        @asynccontextmanager
+        async def local_session():
+            yield self.context
+
+        async def fast_scan(*args):
+            return await scan(*args, delay=0, idle_limit=2)
+
+        def local_video(item, name, output, cookies, stop):
+            file = output / (item.id + ".mp4")
+            file.write_bytes(b"fixture")
+            return file
+
+        log = io.StringIO()
+        with (
+            contextlib.redirect_stdout(log),
+            patch("facebook_downloader.cli.session", local_session),
+            patch("facebook_downloader.cli.login"),
+            patch("facebook_downloader.cli.check_dependencies"),
+            patch(
+                "facebook_downloader.cli.collect", side_effect=fast_scan
+            ) as collector,
+            patch("facebook_downloader.cli.reel", side_effect=local_video) as video,
+        ):
+            self.assertEqual(await run(args, [source], self.history), 0)
+            self.assertIn("Selected=1890 Saved=1890 Skipped=0 Errors=0", log.getvalue())
+            self.assertEqual(video.call_count, 1890)
+            self.assertEqual(
+                [int(i.id) for i, _ in self.history.items(source)], list(range(1, 1891))
+            )
+            args.resume = True
+            (self.history.output / "157.mp4").unlink()
+            self.assertEqual(await run(args, [source], self.history), 0)
+            self.assertEqual(video.call_count, 1891)
+            self.assertEqual(video.call_args.args[0].id, "157")
+            self.assertEqual(await run(args, [source], self.history), 0)
+            self.assertEqual(video.call_count, 1891)
+            collector.assert_awaited_once()
