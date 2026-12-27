@@ -16,16 +16,16 @@ from yt_dlp import YoutubeDL
 from yt_dlp.extractor.common import InfoExtractor
 
 from facebook_downloader.browser import StopRun
-from facebook_downloader.cli import download
+from facebook_downloader.history import History
 from facebook_downloader.media import image_host, reel, save_image, scoped_session
 from facebook_downloader.model import (
     ROOT,
-    History,
     Media,
     clean_name,
     parse_link,
     target_url,
 )
+from facebook_downloader.queue import download
 
 
 class Storage(unittest.TestCase):
@@ -167,7 +167,7 @@ class Storage(unittest.TestCase):
             return path
 
         with (
-            patch("facebook_downloader.cli.reel", fake),
+            patch("facebook_downloader.queue.reel", fake),
             contextlib.redirect_stdout(io.StringIO()) as out,
         ):
             self.assertEqual(asyncio.run(download(context, self.history, jobs)), 1)
@@ -179,7 +179,7 @@ class Storage(unittest.TestCase):
     def test_rate_limit_stops_queue(self):
         jobs = [(Media("photo", str(n)), "Demo") for n in range(6)]
         with patch(
-            "facebook_downloader.cli.photo", side_effect=StopRun("rate limit")
+            "facebook_downloader.queue.photo", side_effect=StopRun("rate limit")
         ) as fake:
             with self.assertRaises(StopRun):
                 asyncio.run(download(AsyncMock(), self.history, jobs))

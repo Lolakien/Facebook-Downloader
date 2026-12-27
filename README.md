@@ -19,6 +19,44 @@ Nếu thiếu FFmpeg, cài bằng `winget install --id Gyan.FFmpeg -e`, sau đó
 
 Để cập nhật bản đã clone, chạy `git pull --ff-only origin main` trên nhánh `main`, sau đó chạy lại hai lệnh cài gói và Chromium.
 
+## Tải nhiều profile trong một lần chạy
+
+Chương trình dùng chung phiên Chromium cho các nguồn, xử lý từng tab theo thứ tự nhập. Trong thư mục dự án, tạo danh sách riêng một lần bằng PowerShell.
+
+```powershell
+New-Item -ItemType Directory -Force .\local | Out-Null
+if (!(Test-Path .\local\profiles.txt)) {
+    Copy-Item .\profiles.example.txt .\local\profiles.txt
+}
+notepad .\local\profiles.txt
+```
+
+Lưu file UTF-8, mỗi dòng một URL. Dòng trống và dòng bắt đầu bằng `#` được bỏ qua. Thư mục `local` đã được Git bỏ qua. Chọn đúng dạng URL theo nhu cầu.
+
+| Dạng đường dẫn sau https://www.facebook.com | Phạm vi |
+|---|---|
+| `/profile.php?id=123456789` | Reels rồi Photos của profile này |
+| `/profile.php?id=123456789&sk=reels_tab` hoặc `/example.name/reels/` | Chỉ Reels |
+| `/profile.php?id=123456789&sk=photos` hoặc `/example.name/photos/` | Chỉ Photos |
+| `/reel/123` hoặc `/photo.php?fbid=123` | Một media |
+
+Khi kết hợp URL trực tiếp và file, các URL trực tiếp được xử lý trước. Nguồn trùng sau chuẩn hóa chỉ chạy một lần. Nên dùng cùng một kiểu định danh cho mỗi profile vì tên người dùng và ID số có thể trỏ tới cùng tài khoản. Nếu URL không hợp lệ, sửa dòng được báo trước khi bắt đầu.
+
+```powershell
+# Kiểm tra tối đa 3 ID mỗi tab, chưa tải media
+python -m facebook_downloader --input .\local\profiles.txt --scan-only --limit 3
+
+# Quét lại toàn bộ danh sách và tải mục còn thiếu
+python -m facebook_downloader --input .\local\profiles.txt
+
+# Chỉ tải mục còn thiếu đã biết, không quét thêm
+python -m facebook_downloader --input .\local\profiles.txt --resume
+```
+
+File mới của từng tab nằm tại `downloads/Profile_<ID hoặc username>/Reels` hoặc `Photos`. Link đơn và file TXT vẫn lưu ở thư mục đầu ra chính. File cũ giữ nguyên vị trí. Trong cùng thư mục đầu ra, nếu hai nguồn có cùng loại media và ID, chỉ nguồn tải thành công đầu tiên giữ file. Các nguồn sau ghi nhận `Skipped`. Giữ nguyên `history.sqlite3` để tiếp tục sử dụng lịch sử.
+
+Mỗi tab có số thứ tự, định danh nguồn và kết quả riêng. Lỗi quét cục bộ hoặc thiếu lịch sử của một nguồn khi dùng `--resume` được báo rồi chuyển sang nguồn tiếp theo. Nếu bị ngắt khi chưa quét hết danh sách, chạy lại lệnh thường. Yêu cầu đăng nhập, xác minh hoặc giới hạn truy cập có thể dừng cả phiên.
+
 ## Kiểm thử
 
 ```powershell

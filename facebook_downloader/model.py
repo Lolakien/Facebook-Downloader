@@ -1,9 +1,7 @@
-"""Canonical Facebook links, Windows filenames and local, resumable history."""
+"""Canonical Facebook sources and Windows filenames."""
 
 import re
-import sqlite3
 from dataclasses import dataclass
-from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = "https://www.facebook.com"
@@ -42,6 +40,26 @@ def parse_link(url):
         return Media("reel", match[1])
     elif match := re.fullmatch(r"/[^/]+/photos/(?:[^/]+/)?([0-9]{1,30})", path):
         return Media("photo", match[1])
+    elif match := re.fullmatch(
+        r"/([a-zA-Z0-9]+(?:[.][a-zA-Z0-9]+)*)/(reels|photos)", path
+    ):
+        account, tab = match.groups()
+        if len(account) > 64 or account.lower() in {
+            "groups",
+            "watch",
+            "marketplace",
+            "events",
+            "pages",
+            "profile.php",
+            "reel",
+            "reels",
+            "photo",
+            "photos",
+            "stories",
+            "share",
+        }:
+            return None
+        return Media("photos" if tab == "photos" else "reels_tab", account.lower())
     else:
         return None
     values = q.get(key, [])
@@ -52,6 +70,9 @@ def parse_link(url):
 
 def target_url(target):
     if target.kind in TABS:
+        if not target.id.isdecimal():
+            tab = "photos" if target.kind == "photos" else "reels"
+            return f"{ROOT}/{target.id}/{tab}"
         return f"{ROOT}/profile.php?id={target.id}&sk={target.kind}"
     return target.url
 
@@ -59,66 +80,3 @@ def target_url(target):
 def clean_name(name):
     name = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", name)
     return " ".join(name.split())[:70].strip(" .") or "Facebook"
-
-
-def scan_key(source):
-    # Old tab scans may include unrelated page links. Retain the media table
-    # for deduplication without resuming unverified legacy candidates.
-    prefix = "grid-v1:" if source.kind in TABS else ""
-    return prefix + target_url(source)
-
-
-class History:
-    def __init__(self, output: Path):
-        output.mkdir(parents=True, exist_ok=True)
-        self.output = output
-        self.db = sqlite3.connect(output / "history.sqlite3")
-        self.db.executescript("""
-        CREATE TABLE IF NOT EXISTS media (
-            kind TEXT, id TEXT, name TEXT, filename TEXT, size INTEGER,
-            PRIMARY KEY(kind, id)
-        );
-        CREATE TABLE IF NOT EXISTS sources (
-            source TEXT, kind TEXT, id TEXT, PRIMARY KEY(source, kind, id)
-        );
-        """)
-
-    def add(self, source, name, items):
-        with self.db:
-            for item in items:
-                self.db.execute(
-                    "INSERT OR IGNORE INTO media(kind,id,name) VALUES(?,?,?)",
-                    (item.kind, item.id, clean_name(name)),
-                )
-                self.db.execute(
-                    "INSERT OR IGNORE INTO sources VALUES(?,?,?)",
-                    (scan_key(source), item.kind, item.id),
-                )
-
-    def items(self, source):
-        rows = self.db.execute(
-            """SELECT kind,id,name FROM sources JOIN media USING(kind,id)
-                                  WHERE source=? ORDER BY sources.rowid""",
-            (scan_key(source),),
-        )
-        return [(Media(kind, mid), name) for kind, mid, name in rows]
-
-    def done(self, item):
-        row = self.db.execute(
-            "SELECT filename, size FROM media WHERE kind=? AND id=?",
-            (item.kind, item.id),
-        ).fetchone()
-        if not row or not row[0] or Path(row[0]).name != row[0]:
-            return False
-        path = self.output / row[0]
-        return path.is_file() and path.stat().st_size == row[1] > 0
-
-    def finish(self, item, path):
-        with self.db:
-            self.db.execute(
-                "UPDATE media SET filename=?,size=? WHERE kind=? AND id=?",
-                (path.name, path.stat().st_size, item.kind, item.id),
-            )
-
-    def close(self):
-        self.db.close()

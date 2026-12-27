@@ -4,9 +4,10 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from facebook_downloader.browser import StopRun
-from facebook_downloader.cli import RETRY_DELAYS, download
+from facebook_downloader.history import History
 from facebook_downloader.media import TemporaryFailure
-from facebook_downloader.model import History, Media
+from facebook_downloader.model import Media
+from facebook_downloader.queue import RETRY_DELAYS, download
 
 
 class RetryTests(unittest.IsolatedAsyncioTestCase):
@@ -26,14 +27,14 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
             f.write_bytes(b"image")
         with (
             patch(
-                "facebook_downloader.cli.photo",
+                "facebook_downloader.queue.photo",
                 side_effect=[
                     TemporaryFailure("Cannot confirm photo viewer and ID"),
                     second,
                     first,
                 ],
             ) as worker,
-            patch("facebook_downloader.cli.RETRY_DELAYS", (0.05,)),
+            patch("facebook_downloader.queue.RETRY_DELAYS", (0.05,)),
         ):
             self.assertEqual(await download(AsyncMock(), self.history, self.jobs), 0)
             self.assertEqual(
@@ -44,8 +45,10 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
     async def test_retry_budget(self):
         self.assertEqual(RETRY_DELAYS, (2, 5, 10))
         with (
-            patch("facebook_downloader.cli.photo", side_effect=TimeoutError) as worker,
-            patch("facebook_downloader.cli.RETRY_DELAYS", (0, 0, 0)),
+            patch(
+                "facebook_downloader.queue.photo", side_effect=TimeoutError
+            ) as worker,
+            patch("facebook_downloader.queue.RETRY_DELAYS", (0, 0, 0)),
         ):
             self.assertEqual(
                 await download(AsyncMock(), self.history, self.jobs[:1]), 1
@@ -55,7 +58,7 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stop_discards_retry(self):
         with patch(
-            "facebook_downloader.cli.photo",
+            "facebook_downloader.queue.photo",
             side_effect=[TimeoutError(), StopRun("rate limit")],
         ) as worker:
             with self.assertRaises(StopRun):
@@ -64,7 +67,7 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_no_retry_permanent(self):
         with patch(
-            "facebook_downloader.cli.photo", side_effect=ValueError("HTTP 404")
+            "facebook_downloader.queue.photo", side_effect=ValueError("HTTP 404")
         ) as worker:
             self.assertEqual(
                 await download(AsyncMock(), self.history, self.jobs[:1]), 1
@@ -80,7 +83,7 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
         context.cookies.return_value = []
         with (
             patch("facebook_downloader.media.YoutubeDL") as ydl,
-            patch("facebook_downloader.cli.RETRY_DELAYS", (0, 0, 0)),
+            patch("facebook_downloader.queue.RETRY_DELAYS", (0, 0, 0)),
         ):
             extract = ydl.return_value.__enter__.return_value.extract_info
             extract.side_effect = [

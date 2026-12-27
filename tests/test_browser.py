@@ -12,10 +12,12 @@ from unittest.mock import AsyncMock, patch
 from PIL import Image
 from playwright.async_api import async_playwright
 
-from facebook_downloader.browser import StopRun, collect, login, session
+from facebook_downloader.browser import StopRun, login, session
 from facebook_downloader.cli import run
+from facebook_downloader.history import History
 from facebook_downloader.media import photo
-from facebook_downloader.model import History, Media
+from facebook_downloader.model import Media
+from facebook_downloader.scanner import collect
 
 GRID_PAGE = """
 <main style="height:1900px">
@@ -248,7 +250,7 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
     async def test_full_profile_scan_download_and_resume(self):
         import contextlib
 
-        from facebook_downloader.browser import collect as scan
+        from facebook_downloader.scanner import collect as scan
 
         self.html = """<main><h1>Demo</h1><div id="tiles" role="grid"></div></main>
         <script>
@@ -285,7 +287,7 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
             patch(
                 "facebook_downloader.cli.collect", side_effect=fast_scan
             ) as collector,
-            patch("facebook_downloader.cli.reel", side_effect=local_video) as video,
+            patch("facebook_downloader.queue.reel", side_effect=local_video) as video,
         ):
             self.assertEqual(await run(args, [source], self.history), 0)
             self.assertIn("Selected=1890 Saved=1890 Skipped=0 Errors=0", log.getvalue())
@@ -294,7 +296,7 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
                 [int(i.id) for i, _ in self.history.items(source)], list(range(1, 1891))
             )
             args.resume = True
-            (self.history.output / "157.mp4").unlink()
+            (self.history.output / "Profile_91" / "Reels" / "157.mp4").unlink()
             self.assertEqual(await run(args, [source], self.history), 0)
             self.assertEqual(video.call_count, 1891)
             self.assertEqual(video.call_args.args[0].id, "157")

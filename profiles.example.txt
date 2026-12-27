@@ -1,0 +1,8 @@
+# Một URL mỗi dòng. Bỏ dấu # và thay ID hoặc tên người dùng bằng nguồn của bạn.
+# Cả hai tab
+# https://www.facebook.com/profile.php?id=123456789
+# Chỉ một tab
+# https://www.facebook.com/profile.php?id=123456789&sk=reels_tab
+# https://www.facebook.com/profile.php?id=123456789&sk=photos
+# https://www.facebook.com/example.name/reels/
+# https://www.facebook.com/example.name/photos/
