@@ -23,6 +23,10 @@ CREATE TABLE IF NOT EXISTS locations (
     PRIMARY KEY(kind,id,profile)
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS relocations (
+    kind TEXT, id TEXT, profile TEXT, src TEXT, dst TEXT, size INTEGER,
+    PRIMARY KEY(kind,id,profile)
+);
 CREATE TABLE IF NOT EXISTS moves (
     kind TEXT, id TEXT, profile TEXT, src TEXT, dst TEXT, size INTEGER,
     PRIMARY KEY(kind,id)
@@ -66,6 +70,11 @@ class History:
                 with self.db:
                     self.db.execute("INSERT INTO settings VALUES ('initialized')")
             self._recover_moves()
+            # Finish an interrupted one-time folder migration before reading files.
+            if self.db.execute("SELECT 1 FROM relocations LIMIT 1").fetchone():
+                from .migrate import recover_relocations
+
+                recover_relocations(self)
         except BaseException:
             self.close()
             raise

@@ -83,6 +83,22 @@ Sau khi chuyển, lịch sử Single ghi `Moved` kèm đường dẫn mới, cò
 
 Khi khởi tạo chỉ mục, ứng dụng đọc `downloads/history.sqlite3` cũ và giữ nguyên file này. File đã nằm trong thư mục Profile được gán theo đường dẫn. File cũ ở thư mục gốc có một nguồn xác định được ghi nhận tại vị trí cũ, có thể chuyển từ Single khi sau này tải Profile. Nếu không xác định được nguồn duy nhất, ứng dụng cảnh báo và giữ nguyên file gốc. Lần tải sau có thể tạo thêm bản mới. Thời điểm tải của file cũ được ước tính từ thời điểm sửa file.
 
+### Sắp xếp thư mục tải cũ một lần
+
+Sau khi đóng mọi phiên Downloader đang chạy, tại thư mục dự án dùng:
+
+```powershell
+# Xem trước, không thay đổi file hoặc SQLite
+python -m facebook_downloader.migrate --output downloads
+
+# Di chuyển media ở thư mục gốc theo lịch sử và xác minh lại
+python -m facebook_downloader.migrate --output downloads --apply
+```
+
+Nếu dùng thư mục tải khác, thay `downloads` bằng đúng đường dẫn hiện tại. Không cần mở Facebook hoặc tải lại media. File đã nằm đúng thư mục được giữ nguyên. Media ở gốc có một nguồn xác định được chuyển vào Reels, Photos hoặc thư mục Profile tương ứng, giữ nguyên tên và chất lượng. Các file SQLite, TXT, file lạ và thư mục khác được giữ lại. Lịch sử gốc được giữ để đối chiếu.
+
+`Planned` là số file có thể chuyển, `Held` là số file media ở gốc chưa đủ thông tin, sai dung lượng hoặc bị trùng tên tại đích. `Moved` và `Verified` là số file đã chuyển và kiểm tra lại đường dẫn, lịch sử và dung lượng. Nếu `Held>0`, đọc các dòng KEEP để xử lý riêng. Lệnh trả mã 1 nếu còn file Held. Chương trình không suy đoán chủ sở hữu từ tên file. Nếu bị ngắt, chạy lại `--apply`; nhật ký di chuyển giúp hoàn tất cập nhật dang dở. Kiểm tra lại bằng lệnh xem trước, thông thường mong đợi Planned=0 Held=0. Không xóa lịch sử gốc cho đến khi xác nhận hoàn tất.
+
 Danh sách chờ từ bản quét toàn trang chưa lọc gợi ý không được tự động tiếp tục. Hãy quét lại các tab đó. Tránh chạy song song các phiên bản dùng hai kiểu lịch sử khác nhau trên cùng thư mục.
 
 ## Kiểm thử
