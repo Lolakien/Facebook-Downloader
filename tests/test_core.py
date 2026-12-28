@@ -69,7 +69,7 @@ class Storage(unittest.TestCase):
         item = Media("reel", "7")
         self.history.add(self.source, "Demo", [item, item])
         self.assertFalse(self.history.done(self.source, item))
-        path = self.folder / "Demo-1080p-7.mp4"
+        path = self.history.destination(self.source) / "Demo-1080p-7.mp4"
         path.write_bytes(b"video")
         self.history.finish(self.source, item, path)
         with contextlib.closing(History(self.folder)) as reopened:

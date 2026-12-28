@@ -21,7 +21,8 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_other_photo_first_then_retry(self):
         first, second = [
-            self.history.output / (item.id + ".jpg") for item, _ in self.jobs
+            self.history.destination(Media("photos", "9")) / (item.id + ".jpg")
+            for item, _ in self.jobs
         ]
         for f in (first, second):
             f.write_bytes(b"image")

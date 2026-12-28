@@ -23,10 +23,6 @@ CREATE TABLE IF NOT EXISTS locations (
     PRIMARY KEY(kind,id,profile)
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY);
-CREATE TABLE IF NOT EXISTS relocations (
-    kind TEXT, id TEXT, profile TEXT, src TEXT, dst TEXT, size INTEGER,
-    PRIMARY KEY(kind,id,profile)
-);
 CREATE TABLE IF NOT EXISTS moves (
     kind TEXT, id TEXT, profile TEXT, src TEXT, dst TEXT, size INTEGER,
     PRIMARY KEY(kind,id)
@@ -62,19 +58,18 @@ class History:
                 "SELECT 1 FROM settings WHERE key='initialized'"
             ).fetchone():
                 self._rebuild()
-                legacy = self.output / "history.sqlite3"
-                if legacy.is_file() and not legacy.is_symlink():
-                    from .legacy import import_legacy
-
-                    import_legacy(self, legacy)
                 with self.db:
                     self.db.execute("INSERT INTO settings VALUES ('initialized')")
+            if (
+                self.db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='relocations'"
+                ).fetchone()
+                and self.db.execute("SELECT 1 FROM relocations LIMIT 1").fetchone()
+            ):
+                raise OSError(
+                    "Finish interrupted migration on feature/manual-session first."
+                )
             self._recover_moves()
-            # Finish an interrupted one-time folder migration before reading files.
-            if self.db.execute("SELECT 1 FROM relocations LIMIT 1").fetchone():
-                from .migrate import recover_relocations
-
-                recover_relocations(self)
         except BaseException:
             self.close()
             raise
@@ -155,13 +150,42 @@ class History:
             for k, i, name in self.db.execute(sql + " ORDER BY rowid", args)
         ]
 
+    def pending(self, source, limit=None):
+        """Check a profile in scan order with one index join, stopping at the limit."""
+        if source.kind not in TABS:
+            known = self.items(source)
+            if known:
+                return [] if self.done(source, source) else known
+        else:
+            self._use(source)
+            kind, profile = self.active
+            rows = self.db.execute(
+                """
+                SELECT m.kind,m.id,m.name,l.profile,l.path,l.size
+                FROM local.media m LEFT JOIN main.locations l
+                ON l.kind=m.kind AND l.id=m.id AND l.profile=?
+                WHERE m.kind=? ORDER BY m.rowid
+            """,
+                (profile, kind),
+            )
+            pending = []
+            found = False
+            for row in rows:
+                found = True
+                if row["path"] is None or not self._valid(row):
+                    pending.append((Media(kind, row["id"]), row["name"]))
+                    if len(pending) == limit:
+                        break
+            if found:
+                return pending
+        raise ValueError("No saved scan for this source. Run without --resume first.")
+
     def _path(self, kind, profile, relative):
         path = self.output / relative
-        # Flat paths are allowed only for downloads indexed by the old CLI.
         if (
             Path(relative).anchor
             or ".." in Path(relative).parts
-            or path.parent not in (self.output, self._folder(kind, profile))
+            or path.parent != self._folder(kind, profile)
             or path.is_symlink()
         ):
             raise OSError("Invalid media path")
@@ -211,10 +235,10 @@ class History:
             (item.kind, item.id, self.active[1], relative, size),
         )
 
-    def finish(self, source, item, path, downloaded_at=None):
+    def finish(self, source, item, path):
         self._use(source)
         with self.db:
-            self._record(item, path, downloaded_at or datetime.now(UTC).isoformat())
+            self._record(item, path, datetime.now(UTC).isoformat())
 
     def failed(self, source, item):
         self._use(source)

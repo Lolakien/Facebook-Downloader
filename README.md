@@ -79,27 +79,7 @@ Sau khi chuyển, lịch sử Single ghi `Moved` kèm đường dẫn mới, cò
 
 `--scan-only` chỉ ghi danh sách và lịch sử quét. `--resume` xử lý các mục còn thiếu của từng nguồn, bao gồm việc chuyển từ Single nếu có sẵn. Trong một lượt tải không lỗi, `Selected = Saved + Moved + Skipped`. Mỗi lần chọn một mục từ một nguồn được tính riêng, kể cả khi cùng một ID được chọn ở nhiều nguồn.
 
-### Cập nhật từ phiên bản dùng lịch sử chung
-
-Khi khởi tạo chỉ mục, ứng dụng đọc `downloads/history.sqlite3` cũ và giữ nguyên file này. File đã nằm trong thư mục Profile được gán theo đường dẫn. File cũ ở thư mục gốc có một nguồn xác định được ghi nhận tại vị trí cũ, có thể chuyển từ Single khi sau này tải Profile. Nếu không xác định được nguồn duy nhất, ứng dụng cảnh báo và giữ nguyên file gốc. Lần tải sau có thể tạo thêm bản mới. Thời điểm tải của file cũ được ước tính từ thời điểm sửa file.
-
-### Sắp xếp thư mục tải cũ một lần
-
-Sau khi đóng mọi phiên Downloader đang chạy, tại thư mục dự án dùng:
-
-```powershell
-# Xem trước, không thay đổi file hoặc SQLite
-python -m facebook_downloader.migrate --output downloads
-
-# Di chuyển media ở thư mục gốc theo lịch sử và xác minh lại
-python -m facebook_downloader.migrate --output downloads --apply
-```
-
-Nếu dùng thư mục tải khác, thay `downloads` bằng đúng đường dẫn hiện tại. Không cần mở Facebook hoặc tải lại media. File đã nằm đúng thư mục được giữ nguyên. Media ở gốc có một nguồn xác định được chuyển vào Reels, Photos hoặc thư mục Profile tương ứng, giữ nguyên tên và chất lượng. Các file SQLite, TXT, file lạ và thư mục khác được giữ lại. Lịch sử gốc được giữ để đối chiếu.
-
-`Planned` là số file có thể chuyển, `Held` là số file media ở gốc chưa đủ thông tin, sai dung lượng hoặc bị trùng tên tại đích. `Moved` và `Verified` là số file đã chuyển và kiểm tra lại đường dẫn, lịch sử và dung lượng. Nếu `Held>0`, đọc các dòng KEEP để xử lý riêng. Lệnh trả mã 1 nếu còn file Held. Chương trình không suy đoán chủ sở hữu từ tên file. Nếu bị ngắt, chạy lại `--apply`; nhật ký di chuyển giúp hoàn tất cập nhật dang dở. Kiểm tra lại bằng lệnh xem trước, thông thường mong đợi Planned=0 Held=0. Không xóa lịch sử gốc cho đến khi xác nhận hoàn tất.
-
-Danh sách chờ từ bản quét toàn trang chưa lọc gợi ý không được tự động tiếp tục. Hãy quét lại các tab đó. Tránh chạy song song các phiên bản dùng hai kiểu lịch sử khác nhau trên cùng thư mục.
+Sau khi chuyển thư viện, có thể giữ `downloads/history.sqlite3` làm bản sao lưu. Ứng dụng chỉ đọc lịch sử trong từng thư mục media để dựng lại chỉ mục. Nếu còn thư viện dùng cấu trúc cũ, hãy hoàn tất chuyển đổi bằng công cụ trên nhánh `feature/manual-session` trước khi dùng bản này.
 
 ## Kiểm thử
 
@@ -114,7 +94,7 @@ $photos = Read-Host "URL Photos Tab"
 Dán từng URL khi PowerShell hỏi. Hỗ trợ hai dạng tab `profile.php?id=...&sk=reels_tab` và `profile.php?id=...&sk=photos`. Có thể thay bằng một URL đơn dạng `/reel/ID` hoặc `/photo.php?fbid=ID`. Khi gõ URL trực tiếp trong lệnh PowerShell, đặt URL trong dấu nháy để giữ ký tự `&`.
 
 1. Mỗi lệnh truy cập Facebook mở một phiên Chromium tạm. Đăng nhập thủ công trực tiếp trong Chromium. Không nhập mật khẩu vào PowerShell.
-2. Chương trình chờ tối đa 10 phút và tự chạy tiếp khi nhận diện đăng nhập thành công. Không cần nhấn Enter. Giữ Chromium mở cho đến khi lệnh kết thúc. Mọi URL trong cùng lệnh dùng chung phiên. Cả `--scan-only` và `--resume` đều truy cập Facebook. Công cụ migration chạy cục bộ.
+2. Chương trình chờ tối đa 10 phút và tự chạy tiếp khi nhận diện đăng nhập thành công. Không cần nhấn Enter. Giữ Chromium mở cho đến khi lệnh kết thúc. Mọi URL trong cùng lệnh dùng chung phiên. Cả `--scan-only` và `--resume` đều truy cập Facebook.
 3. Với hai tab có đủ dữ liệu, lần thử mới sẽ chọn 3 Reel và 3 ảnh. Kiểm tra kết quả `Selected=6 Saved=6 Moved=0 Skipped=0 Errors=0`, mở file và so sánh ID với URL. Nếu chạy lại, các file đã lưu được tính vào `Skipped`.
 4. Kiểm tra đúng người đăng, âm thanh nếu video có tiếng, chất lượng và ID. Nếu có lỗi, chia sẻ mã lỗi và số đếm đã ẩn thông tin riêng tư. Đừng gửi cookie, mã đăng nhập, CSDL, URL ảnh tạm hay dữ liệu cá nhân vào issue công khai.
 

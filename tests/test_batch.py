@@ -47,14 +47,14 @@ class BatchTests(unittest.IsolatedAsyncioTestCase):
             load_targets([], self.file)
         self.assertNotIn("private", str(exc.exception))
 
-    def test_legacy_file_and_shared_id(self):
+    def test_profile_file_and_shared_id(self):
         a, b = Media("photos", "42"), Media("photos", "43")
         item = Media("photo", "22")
         self.history.add(a, "One", [item])
         self.history.add(b, "Two", [item])
         self.assertEqual(self.history.items(a), [(item, "One")])
         self.assertEqual(self.history.items(b), [(item, "Two")])
-        old = self.root / "legacy.jpg"
+        old = self.history.destination(a) / "shared.jpg"
         old.write_bytes(b"old")
         self.history.finish(a, item, old)
         self.assertTrue(self.history.done(a, item))

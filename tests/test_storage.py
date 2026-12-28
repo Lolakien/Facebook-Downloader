@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from facebook_downloader.cli import run
 from facebook_downloader.history import History
-from facebook_downloader.model import Media, target_url
+from facebook_downloader.model import Media
 
 
 def local_row(folder, mid):
@@ -117,37 +117,6 @@ class StorageRules(unittest.IsolatedAsyncioTestCase):
             self.h.db.execute("SELECT COUNT(*) FROM moves").fetchone()[0], 0
         )
 
-    def test_legacy_scan_is_not_resumed_but_files_are_reused(self):
-        self.h.close()
-        (self.root / "global_index.sqlite3").unlink()
-        path = self.root / "Old-840x1200-515.jpg"
-        path.write_bytes(b"image")
-        old = self.root / "history.sqlite3"
-        with closing(sqlite3.connect(old)) as db, db:
-            db.executescript("""
-            CREATE TABLE media(kind TEXT,id TEXT,name TEXT,filename TEXT,size INTEGER);
-            CREATE TABLE sources(source TEXT,kind TEXT,id TEXT);
-            INSERT INTO media VALUES('photo','515','Old','Old-840x1200-515.jpg',5);
-            INSERT INTO media VALUES('photo','516','Old',NULL,NULL);
-            INSERT INTO media VALUES('photo','517','Old',NULL,NULL);
-            """)
-            db.executemany(
-                "INSERT INTO sources VALUES(?,'photo',?)",
-                [
-                    (self.item.url, "515"),
-                    (target_url(self.profile), "516"),
-                    ("grid-v1:" + target_url(self.profile), "517"),
-                ],
-            )
-        original = old.read_bytes()
-        self.open_history()
-        self.assertEqual(self.h.items(self.profile), [(Media("photo", "517"), "Old")])
-        self.assertTrue(self.h.done(self.item, self.item))
-        self.assertTrue(path.exists())
-        self.h.add(self.profile, "Demo", [self.item])
-        self.assertEqual(self.h.prepare(self.profile, self.item, "Demo"), "moved")
-        self.assertEqual(old.read_bytes(), original)
-
     async def test_scan_only_then_resume_then_profile_b_and_single(self):
         item = self.item
         first = self.profile
@@ -222,46 +191,37 @@ class StorageRules(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.h.items(self.item), [(self.item, "Single")])
         self.assertTrue(self.h.done(other, other))
 
-    def test_legacy_profile_path_has_priority_over_other_sources(self):
-        self.h.close()
-        (self.root / "global_index.sqlite3").unlink()
-        path = self.root / "Profile_100/Photos/First-12x12-515.jpg"
-        path.parent.mkdir(parents=True)
-        path.write_bytes(b"image")
-        b = Media("photos", "200")
-        old = self.root / "history.sqlite3"
-        with closing(sqlite3.connect(old)) as db, db:
-            db.executescript("""
-            CREATE TABLE media(kind TEXT,id TEXT,name TEXT,filename TEXT,size INTEGER);
-            CREATE TABLE sources(source TEXT,kind TEXT,id TEXT);
-            CREATE TABLE source_names(source TEXT,display_name TEXT);
-            INSERT INTO media VALUES('photo','515','First','Profile_100/Photos/First-12x12-515.jpg',5);
-            """)
-            for tab, name in [(self.profile, "First"), (b, "Second")]:
-                key = "grid-v1:" + target_url(tab)
-                db.execute("INSERT INTO source_names VALUES(?,?)", (key, name))
-                db.execute("INSERT INTO sources VALUES(?,'photo','515')", (key,))
-        self.open_history()
-        self.assertTrue(self.h.done(self.profile, self.item))
-        self.assertFalse(self.h.done(b, self.item))
-        self.assertEqual(self.h.items(b), [(self.item, "Second")])
-        self.h.add(self.item, "Test", [self.item])
-        self.assertEqual(self.h.prepare(self.item, self.item, None), "skipped")
-        self.assertEqual(local_row(self.root / "Photos", "515")["status"], "Skipped")
+    def test_pending_order_limit_and_size(self):
+        items = [Media("photo", str(i)) for i in (4, 3, 2, 1)]
+        with self.assertRaisesRegex(ValueError, "No saved scan"):
+            self.h.pending(self.profile)
+        self.h.add(self.profile, "Demo", items)
+        for item in items[:3]:
+            path = self.h.destination(self.profile) / f"Demo-1x1-{item.id}.jpg"
+            path.write_bytes(b"test")
+            self.h.finish(self.profile, item, path)
+        path.unlink()
+        (path.parent / "Demo-1x1-3.jpg").write_bytes(b"x")
+        queries = []
+        self.h.db.set_trace_callback(queries.append)
+        self.assertEqual(
+            self.h.pending(self.profile, 2), [(i, "Demo") for i in items[1:3]]
+        )
+        self.assertEqual(len([q for q in queries if "SELECT" in q.upper()]), 1)
+        self.assertEqual(self.h.pending(self.profile), [(i, "Demo") for i in items[1:]])
 
-    def test_ambiguous_flat_file_kept_untouched(self):
-        self.h.close()
-        (self.root / "global_index.sqlite3").unlink()
-        path = self.root / "First-12x12-515.jpg"
-        path.write_bytes(b"image")
-        with closing(sqlite3.connect(self.root / "history.sqlite3")) as db, db:
-            db.executescript("""
-                CREATE TABLE media(kind TEXT,id TEXT,name TEXT,filename TEXT,size INTEGER);
-                CREATE TABLE sources(source TEXT,kind TEXT,id TEXT);
-                INSERT INTO media VALUES('photo','515','First','First-12x12-515.jpg',5);
-            """)
-            for key in [self.item.url, "grid-v1:" + target_url(self.profile)]:
-                db.execute("INSERT INTO sources VALUES(?,'photo','515')", (key,))
-        self.open_history()
-        self.assertEqual(self.h.prepare(self.profile, self.item, "Test"), "download")
-        self.assertEqual(path.read_bytes(), b"image")
+    def test_single_resume_after_promotion(self):
+        self.seed(self.item, "Demo-1x1-515.jpg")
+        self.h.add(self.profile, "Demo", [self.item])
+        self.assertEqual(self.h.pending(self.profile), [(self.item, "Demo")])
+        self.assertEqual(self.h.prepare(self.profile, self.item, "Demo"), "moved")
+        self.assertEqual(self.h.pending(self.item), [])
+        self.assertEqual(self.h.pending(self.profile), [])
+
+    def test_reject_flat_file(self):
+        self.h.add(self.item, "Demo", [self.item])
+        path = self.root / "Demo-1x1-515.jpg"
+        path.write_bytes(b"test")
+        with self.assertRaises(OSError):
+            self.h.finish(self.item, self.item, path)
+        self.assertEqual(path.read_bytes(), b"test")

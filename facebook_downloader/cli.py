@@ -17,18 +17,6 @@ from .queue import brief, download
 from .scanner import collect
 
 
-def resume_records(history, source, args):
-    known = history.items(source)
-    if not known:
-        raise ValueError("No saved scan for this source. Run without --resume first.")
-    pending = [
-        (item, args.name or name)
-        for item, name in known
-        if not history.done(source, item)
-    ]
-    return pending[: args.limit], "resume"
-
-
 def export_scan(history, source, records):
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     filename = f"{source.kind}-{source.id}-{stamp}.txt"
@@ -48,7 +36,11 @@ async def run(args, targets, history):
             print(f"[{index}/{len(targets)}] {source.kind} {source.id}", flush=True)
             try:
                 if args.resume:
-                    records, reason = resume_records(history, source, args)
+                    reason = "resume"
+                    records = [
+                        (item, args.name or name)
+                        for item, name in history.pending(source, args.limit)
+                    ]
                 else:
                     records, reason = await collect(
                         context, source, history, args.limit, args.name
