@@ -1,9 +1,7 @@
-"""Dedicated local Chromium profile and access checks."""
+"""One temporary Chromium session per command with manual sign-in."""
 
 import asyncio
-import os
 from contextlib import asynccontextmanager
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.async_api import Error as BrowserError
@@ -16,32 +14,26 @@ class StopRun(Exception):
     """A shared access problem should stop the queue."""
 
 
-def profile_path():
-    base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share")
-    return base / "FacebookDownloader" / "Chromium"
-
-
 @asynccontextmanager
 async def session(*, headless=False, executable_path=None):
-    profile = profile_path()
-    profile.mkdir(mode=0o700, parents=True, exist_ok=True)
+    """Share an isolated, nonpersistent context for the current batch only."""
     async with async_playwright() as pw:
         try:
-            context = await pw.chromium.launch_persistent_context(
-                profile,
-                headless=headless,
-                executable_path=executable_path,
-                viewport={"width": 1360, "height": 900},
+            browser = await pw.chromium.launch(
+                headless=headless, executable_path=executable_path
             )
         except BrowserError as exc:
             raise StopRun(
-                "Cannot open Chromium. Close other downloader instances and "
-                "check the Chromium installation and profile permissions."
+                "Cannot open Chromium. Check the Chromium installation."
             ) from exc
         try:
-            yield context
+            context = await browser.new_context(viewport={"width": 1360, "height": 900})
+            try:
+                yield context
+            finally:
+                await context.close()
         finally:
-            await context.close()
+            await browser.close()
 
 
 def needs_login(url):
@@ -71,7 +63,11 @@ async def login(context, *, timeout=600, interval=0.5):
         raise StopRun(f"Facebook HTTP {response.status}. Check access before retrying.")
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
-    announced = False
+    print(
+        "Sign in manually in this temporary Chromium window. "
+        "The command will continue automatically after sign-in.",
+        flush=True,
+    )
     while True:
         if page.is_closed():
             raise StopRun("Sign-in window closed.")
@@ -95,11 +91,4 @@ async def login(context, *, timeout=600, interval=0.5):
                 raise
         if loop.time() >= deadline:
             raise StopRun("Sign-in timed out. Run again to continue.")
-        if not announced:
-            print(
-                "Complete sign-in or verification in Chromium if requested. "
-                "Downloads will start automatically.",
-                flush=True,
-            )
-            announced = True
         await asyncio.sleep(interval)

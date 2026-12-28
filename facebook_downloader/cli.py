@@ -106,7 +106,7 @@ async def run(args, targets, history):
 
 def main(argv=None):
     p = argparse.ArgumentParser(
-        description="Download authorized Facebook Reels and Photos using a dedicated local Chromium profile."
+        description="Download authorized Facebook Reels and Photos with manual sign-in in a temporary Chromium session."
     )
     p.add_argument(
         "urls", nargs="*", help="Quoted profile.php tab or single reel/photo links"

@@ -1,8 +1,10 @@
 """Browser tests intercept all page traffic and never contact Facebook."""
 
+import asyncio
 import io
 import os
 import tempfile
+import time
 import unittest
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -110,55 +112,92 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         with patch("builtins.input", return_value=""), self.assertRaises(StopRun):
             await login(self.context, timeout=0)
 
-    async def test_sign_in_and_restart_without_enter(self):
+    async def test_temporary_login_without_enter_and_no_reuse(self):
         async def fixture(route):
             await route.fulfill(content_type="text/html", body="<main>Home</main>")
 
-        with (
-            patch(
-                "facebook_downloader.browser.profile_path",
-                return_value=self.history.output / "test-profile",
-            ),
-            patch("builtins.input") as prompt,
-        ):
-            for first in (True, False):
+        with patch("builtins.input") as prompt:
+            for _ in range(2):
                 async with session(
                     headless=True, executable_path=os.getenv("TEST_CHROMIUM")
                 ) as ctx:
+                    browser = ctx.browser
                     await ctx.route("**/*", fixture)
-                    if first:
-                        import asyncio
-                        import time
-
-                        task = asyncio.create_task(login(ctx, timeout=4, interval=0.05))
-                        await ctx.pages[0].wait_for_selector("main")
-                        await asyncio.sleep(0.1)
-                        self.assertFalse(task.done())
-                        await ctx.add_cookies(
-                            [
-                                {
-                                    "name": "c_user",
-                                    "value": "fixture",
-                                    "domain": ".facebook.com",
-                                    "path": "/",
-                                    "expires": time.time() + 3600,
-                                }
-                            ]
-                        )
-                        await task
-                    else:
-                        await login(ctx, timeout=1)
-                        self.html = '<main><input type="password"></main>'
-                        await ctx.unroute("**/*")
-                        await ctx.route(
-                            "**/*",
-                            lambda route: route.fulfill(
-                                content_type="text/html", body=self.html
-                            ),
-                        )
-                        with self.assertRaises(StopRun):
-                            await login(ctx, timeout=0)
+                    page = await ctx.new_page()
+                    task = asyncio.create_task(login(ctx, timeout=4, interval=0.05))
+                    await page.wait_for_selector("main")
+                    await asyncio.sleep(0.1)
+                    self.assertFalse(task.done())
+                    self.assertEqual(await ctx.cookies(), [])
+                    self.assertIsNone(
+                        await page.evaluate("localStorage.getItem('fixture')")
+                    )
+                    await page.evaluate("localStorage.setItem('fixture','previous')")
+                    await ctx.add_cookies(
+                        [
+                            {
+                                "name": "c_user",
+                                "value": "fixture",
+                                "domain": ".facebook.com",
+                                "path": "/",
+                                "expires": time.time() + 3600,
+                            }
+                        ]
+                    )
+                    await task
+                    self.assertEqual((await ctx.cookies())[0]["value"], "fixture")
+                self.assertFalse(browser.is_connected())
             prompt.assert_not_called()
+
+    async def test_temporary_session_closes_on_error(self):
+        with self.assertRaises(StopRun):
+            async with session(
+                headless=True, executable_path=os.getenv("TEST_CHROMIUM")
+            ) as ctx:
+                browser = ctx.browser
+                raise StopRun("access restricted")
+        self.assertFalse(browser.is_connected())
+
+    async def test_login_rejects_visible_password_even_with_cookie(self):
+        self.html = '<main><input type="password"></main>'
+        await self.context.add_cookies(
+            [
+                {
+                    "name": "c_user",
+                    "value": "fixture",
+                    "domain": ".facebook.com",
+                    "path": "/",
+                }
+            ]
+        )
+        with self.assertRaises(StopRun):
+            await login(self.context, timeout=0)
+
+    async def test_pause_after_slow_lazy_load(self):
+        # A new tile appears shortly before the old scroll delay expires.
+        self.html = """<main><div role="grid" id="tiles"><a href="/reel/1">1</a></div></main>
+        <script>
+        let n=1, loaded;
+        window.scrollBy = () => {
+          if (n===1) {
+            n++;
+            tiles.setAttribute('aria-busy','true');
+            setTimeout(()=>{
+              tiles.innerHTML='<a href="/reel/2">2</a>';
+              tiles.setAttribute('aria-busy','false');
+              loaded=performance.now();
+            }, 800);
+          } else {
+            if (!loaded || performance.now()-loaded < 1000) throw Error('scrolled too early');
+            tiles.innerHTML='<a href="/reel/3">3</a>';
+          }
+        };
+        </script>"""
+        records, reason = await collect(
+            self.context, Media("reels_tab", "5"), self.history, limit=3
+        )
+        self.assertEqual(reason, "limit")
+        self.assertEqual([item.id for item, _ in records], ["1", "2", "3"])
 
     async def test_late_tiles_precede_initial_results(self):
         for tab, url in (("photos", "/photo.php?fbid="), ("reels_tab", "/reel/")):

@@ -111,6 +111,7 @@ async def collect(
     page = await context.new_page()
     seen = {}
     idle = stalled = 0
+    was_busy = new_since_scroll = False
     try:
         response = await page.goto(target_url(source), wait_until="domcontentloaded")
         await check_access(page, response)
@@ -141,15 +142,28 @@ async def collect(
                 print(f"{source.kind}: {len(seen)} unique (+{len(fresh)})", flush=True)
             if limit and len(seen) >= limit:
                 return list(seen.items()), "limit"
-            at_end = (
-                await page.evaluate(
-                    SCROLL,
-                    {"bottom": snapshot["bottom"], "boundary": snapshot["boundary"]},
+            # A delay after scroll alone may expire while the grid is loading.
+            # Wait another full interval after new IDs or the end of a busy
+            # period, then check access and the grid again before scrolling.
+            new_since_scroll = new_since_scroll or bool(fresh)
+            if fresh or snapshot["busy"] or was_busy:
+                idle = 0
+            else:
+                at_end = (
+                    await page.evaluate(
+                        SCROLL,
+                        {
+                            "bottom": snapshot["bottom"],
+                            "boundary": snapshot["boundary"],
+                        },
+                    )
+                    if snapshot["links"]
+                    and (new_since_scroll or snapshot["bottom"] >= 0)
+                    else True
                 )
-                if snapshot["links"] and (fresh or snapshot["bottom"] >= 0)
-                else True
-            )
-            idle = idle + 1 if at_end and not fresh and not snapshot["busy"] else 0
+                new_since_scroll = False
+                idle = idle + 1 if at_end else 0
+            was_busy = snapshot["busy"]
             stalled = 0 if fresh else stalled + 1
             if idle >= idle_limit or stalled >= 5 * idle_limit:
                 if not seen:
