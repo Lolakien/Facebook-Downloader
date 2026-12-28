@@ -53,9 +53,37 @@ python -m facebook_downloader --input .\local\profiles.txt
 python -m facebook_downloader --input .\local\profiles.txt --resume
 ```
 
-File mới của từng tab nằm tại `downloads/Profile_<ID hoặc username>/Reels` hoặc `Photos`. Link đơn và file TXT vẫn lưu ở thư mục đầu ra chính. File cũ giữ nguyên vị trí. Trong cùng thư mục đầu ra, nếu hai nguồn có cùng loại media và ID, chỉ nguồn tải thành công đầu tiên giữ file. Các nguồn sau ghi nhận `Skipped`. Giữ nguyên `history.sqlite3` để tiếp tục sử dụng lịch sử.
-
 Mỗi tab có số thứ tự, định danh nguồn và kết quả riêng. Lỗi quét cục bộ hoặc thiếu lịch sử của một nguồn khi dùng `--resume` được báo rồi chuyển sang nguồn tiếp theo. Nếu bị ngắt khi chưa quét hết danh sách, chạy lại lệnh thường. Yêu cầu đăng nhập, xác minh hoặc giới hạn truy cập có thể dừng cả phiên.
+
+## Lưu trữ và chống trùng
+
+Mỗi thư mục dưới đây có một file `history.sqlite3` riêng. File TXT của `--scan-only` vẫn nằm ở thư mục đầu ra chính.
+
+| Nguồn | Thư mục mặc định |
+|---|---|
+| Single Reel | `downloads/Reels/` |
+| Single Photo | `downloads/Photos/` |
+| Profile Reels | `downloads/Profile_<ID hoặc username>/Reels/` |
+| Profile Photos | `downloads/Profile_<ID hoặc username>/Photos/` |
+
+Mỗi lịch sử lưu loại media, ID, URL Facebook chuẩn, tên, đường dẫn tương đối từ thư mục đầu ra, chất lượng, số byte, thời điểm tải UTC và trạng thái. `global_index.sqlite3` ở thư mục gốc tra cứu các vị trí theo loại media, ID và profile. Mỗi thư mục `--output` là một thư viện độc lập. Không so sánh nội dung hoặc tính hash.
+
+| Đã có file đúng kích thước | Yêu cầu mới với cùng loại và ID | Xử lý |
+|---|---|---|
+| Single | Single | Bỏ qua |
+| Single | Profile A | Chuyển sang Profile A và đổi tên theo tên profile hoặc `--name`, giữ nguyên chất lượng, phần mở rộng và thời điểm tải |
+| Profile A | Single hoặc Profile A | Bỏ qua |
+| Profile A | Profile B | Tải thêm bản độc lập vào Profile B |
+
+Sau khi chuyển, lịch sử Single ghi `Moved` kèm đường dẫn mới, còn Profile ghi `Completed`. Nếu file đích đã tồn tại mà không xác minh được qua lịch sử, ứng dụng báo lỗi và giữ nguyên cả hai file. Nếu bị ngắt giữa lúc chuyển và ghi lịch sử, hãy mở lại ứng dụng với cùng thư mục đầu ra để hoàn tất bước ghi nhận. Giữ cả chỉ mục và lịch sử cục bộ. Khi thiếu chỉ mục, ứng dụng dựng lại từ các bản ghi đã hoàn thành.
+
+`--scan-only` chỉ ghi danh sách và lịch sử quét. `--resume` xử lý các mục còn thiếu của từng nguồn, bao gồm việc chuyển từ Single nếu có sẵn. Trong một lượt tải không lỗi, `Selected = Saved + Moved + Skipped`. Mỗi lần chọn một mục từ một nguồn được tính riêng, kể cả khi cùng một ID được chọn ở nhiều nguồn.
+
+### Cập nhật từ phiên bản dùng lịch sử chung
+
+Khi khởi tạo chỉ mục, ứng dụng đọc `downloads/history.sqlite3` cũ và giữ nguyên file này. File đã nằm trong thư mục Profile được gán theo đường dẫn. File cũ ở thư mục gốc có một nguồn xác định được ghi nhận tại vị trí cũ, có thể chuyển từ Single khi sau này tải Profile. Nếu không xác định được nguồn duy nhất, ứng dụng cảnh báo và giữ nguyên file gốc. Lần tải sau có thể tạo thêm bản mới. Thời điểm tải của file cũ được ước tính từ thời điểm sửa file.
+
+Danh sách chờ từ bản quét toàn trang chưa lọc gợi ý không được tự động tiếp tục. Hãy quét lại các tab đó. Tránh chạy song song các phiên bản dùng hai kiểu lịch sử khác nhau trên cùng thư mục.
 
 ## Kiểm thử
 
@@ -71,7 +99,7 @@ Dán từng URL khi PowerShell hỏi. Hỗ trợ hai dạng tab `profile.php?id=
 
 1. Lần đầu, đăng nhập và xác minh trực tiếp trong Chromium nếu Facebook yêu cầu. Nếu Facebook cho chọn giữ đăng nhập trên máy cá nhân, hãy bật tùy chọn này. Không nhập mật khẩu vào PowerShell.
 2. Chương trình tự nhận biết khi đăng nhập xong và chạy tiếp, không cần nhấn Enter. Giữ Chromium mở đến khi lệnh kết thúc. Lần sau, chương trình tự dùng lại phiên còn hiệu lực. Khi cần đăng nhập lại, chương trình chờ tối đa 10 phút lúc khởi động.
-3. Với hai tab có đủ dữ liệu, lần thử mới sẽ chọn 3 Reel và 3 ảnh. Kiểm tra kết quả `Selected=6 Saved=6 Skipped=0 Errors=0`, mở file và so sánh ID với URL. Nếu chạy lại, các file đã lưu được tính vào `Skipped`.
+3. Với hai tab có đủ dữ liệu, lần thử mới sẽ chọn 3 Reel và 3 ảnh. Kiểm tra kết quả `Selected=6 Saved=6 Moved=0 Skipped=0 Errors=0`, mở file và so sánh ID với URL. Nếu chạy lại, các file đã lưu được tính vào `Skipped`.
 4. Kiểm tra đúng người đăng, âm thanh nếu video có tiếng, chất lượng và ID. Nếu có lỗi, chia sẻ mã lỗi và số đếm đã ẩn thông tin riêng tư. Đừng gửi cookie, mã đăng nhập, CSDL, URL ảnh tạm hay dữ liệu cá nhân vào issue công khai.
 
 ## Quét và tải hàng loạt
@@ -91,7 +119,7 @@ Mỗi dòng bên dưới là một lệnh độc lập. Chọn lệnh phù hợp
 
 - Mỗi nguồn được quét rồi xử lý theo thứ tự nhập. Tối đa 3 Reel đồng thời. Ảnh được mở từng trang rồi tải trực tiếp từ CDN theo phiên bản lớn nhất tìm được trong trình xem ảnh. Có thể chỉ định tên bằng `--name "Demo"` và thư mục bằng `--output "D:\Media"`.
 - Tên file có dạng `Demo-1080p-123.mp4` hoặc `Demo-2048x1365-456.jpg`. Video lấy cạnh ngắn từ ffprobe. Ảnh lấy kích thước pixel từ Pillow. Khi thiếu tên, chương trình dùng tên dự phòng. Không ghi đè file đã có cùng tên.
-- SQLite trong `downloads/history.sqlite3` lưu nguồn, ID, tên và kết quả theo từng thư mục đầu ra. Chương trình kiểm tra sự tồn tại và kích thước file trước khi bỏ qua. Dùng Ctrl+C để dừng. `--resume` khởi động lại các mục chưa hoàn tất từ đầu file. Nếu bị ngắt lúc quét, chạy lại lệnh thường để tìm cả các mục chưa thấy.
+- Chương trình kiểm tra sự tồn tại và kích thước file trước khi bỏ qua. Dùng Ctrl+C để dừng. `--resume` khởi động lại các mục chưa hoàn tất từ đầu file. Nếu bị ngắt lúc quét, chạy lại lệnh thường để tìm cả các mục chưa thấy.
 - `limit` nghĩa là đã đủ số mục yêu cầu, tính cả mục đã tải. Khi dùng `--resume`, giới hạn chỉ tính các mục còn thiếu. `idle` nghĩa là đã tới cuối trang và nhiều lần không thấy ID mới. `stalled` nghĩa là trang không tiến triển. Hai trạng thái cuối đều không chứng minh đã lấy đủ. Chương trình chờ danh sách đầu trang ổn định khoảng một giây (tối đa khoảng ba giây chờ) trước khi chọn ID. Facebook vẫn có thể đổi thứ tự giữa các lần quét. Tab Photos có thể gồm ảnh được gắn thẻ và không tự duyệt từng album con.
 - Khi hết phiên hoặc gặp giới hạn truy cập, kiểm tra tài khoản trong Facebook và chỉ chạy lại khi được phép. Chương trình không tự giải xác minh. Nếu không lấy được ảnh hoặc Reel, giao diện Facebook, quyền truy cập hoặc khả năng tương thích của yt-dlp có thể là nguyên nhân.
 - Chromium lưu phiên trong hồ sơ riêng tại `%LOCALAPPDATA%\FacebookDownloader\Chromium`. Chỉ chạy một lệnh tại một thời điểm. Giữ thư mục này riêng tư. Để quên phiên trên máy, đóng ứng dụng rồi đổi tên thư mục Chromium này. Đăng xuất trong Facebook nếu muốn thu hồi phiên. yt-dlp nhận thông tin phiên Facebook trong bộ nhớ theo từng đợt tải Reel. Ứng dụng không lưu mật khẩu, không xuất cookie ra file. Đóng context cục bộ không đảm bảo thu hồi phiên phía Facebook. Không commit dữ liệu tải về hoặc lịch sử cá nhân, đặc biệt khi chọn thư mục đầu ra tùy chỉnh.
@@ -108,7 +136,7 @@ Trong PowerShell với môi trường ảo đang bật và hai biến URL đã k
 python -m facebook_downloader $reels $photos
 ```
 
-Đối chiếu số ID duy nhất theo từng tab. Khi kết thúc bình thường, kiểm tra tổng `Saved` và `Skipped` bằng `Selected` và `Errors=0`. Số này chỉ bao gồm mục tìm thấy. Nếu quá trình quét bị ngắt hoặc báo `stalled`, chạy lại lệnh trên để tìm thêm ID. Nếu đã quét hết hai tab và chỉ cần tải các mục còn thiếu, dùng `python -m facebook_downloader --resume $reels $photos` với cùng thư mục đầu ra.
+Đối chiếu số ID duy nhất theo từng tab. Khi kết thúc bình thường, kiểm tra tổng `Saved`, `Moved` và `Skipped` bằng `Selected` và `Errors=0`. Số này chỉ bao gồm mục tìm thấy. Nếu quá trình quét bị ngắt hoặc báo `stalled`, chạy lại lệnh trên để tìm thêm ID. Nếu đã quét hết hai tab và chỉ cần tải các mục còn thiếu, dùng `python -m facebook_downloader --resume $reels $photos` với cùng thư mục đầu ra.
 
 ## Phạm vi quét Photos và Reels
 

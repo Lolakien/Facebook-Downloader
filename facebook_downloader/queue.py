@@ -58,14 +58,14 @@ def retryable(exc):
     return False
 
 
-async def download(context, history, jobs, *, source=None):
+async def download(context, history, jobs, *, source):
     pending = deque(enumerate(jobs))
     retries = []
     loop = asyncio.get_running_loop()
     halted = asyncio.Event()
     if not jobs:
         return 0
-    output = history.destination(source) if source else history.output
+    output = history.destination(source)
     is_video = jobs[0][0].kind == "reel"
     cookies = (
         await context.cookies([ROOT, "https://m.facebook.com"]) if is_video else []
@@ -106,7 +106,7 @@ async def download(context, history, jobs, *, source=None):
                     )
                 else:
                     path = await photo(context, item, name, output)
-                history.finish(item, path)
+                history.finish(source, item, path)
                 completed += 1
                 print(
                     f"OK {item.id} ({path.suffix[1:]}, {path.stat().st_size:,} bytes)",
@@ -131,6 +131,7 @@ async def download(context, history, jobs, *, source=None):
                         flush=True,
                     )
                 else:
+                    history.failed(source, item)
                     print(f"Failed {item.id}: {brief(exc)}", flush=True)
 
     try:

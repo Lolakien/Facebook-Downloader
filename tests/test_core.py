@@ -68,32 +68,17 @@ class Storage(unittest.TestCase):
     def test_history_resume_and_truncated_file(self):
         item = Media("reel", "7")
         self.history.add(self.source, "Demo", [item, item])
-        self.assertFalse(self.history.done(item))
+        self.assertFalse(self.history.done(self.source, item))
         path = self.folder / "Demo-1080p-7.mp4"
         path.write_bytes(b"video")
-        self.history.finish(item, path)
+        self.history.finish(self.source, item, path)
         with contextlib.closing(History(self.folder)) as reopened:
             self.assertEqual(reopened.items(self.source), [(item, "Demo")])
-            self.assertTrue(reopened.done(item))
+            self.assertTrue(reopened.done(self.source, item))
             path.write_bytes(b"v")
-            self.assertFalse(reopened.done(item))
+            self.assertFalse(reopened.done(self.source, item))
             path.unlink()
-            self.assertFalse(reopened.done(item))
-
-    def test_legacy_scan_is_not_resumed_but_files_are_reused(self):
-        item = Media("reel", "5")
-        self.history.add(self.source, "Demo", [item, Media("reel", "8")])
-        file = self.folder / "5.mp4"
-        file.write_bytes(b"fixture")
-        self.history.finish(item, file)
-        with self.history.db:
-            self.history.db.execute(
-                "UPDATE sources SET source=?", (target_url(self.source),)
-            )
-        self.assertEqual(self.history.items(self.source), [])
-        self.history.add(self.source, "Demo", [item])
-        self.assertEqual(self.history.items(self.source), [(item, "Demo")])
-        self.assertTrue(self.history.done(item))
+            self.assertFalse(reopened.done(self.source, item))
 
     def test_large_scan(self):
         items = [Media("reel", str(n)) for n in range(2000)]
@@ -170,11 +155,14 @@ class Storage(unittest.TestCase):
             patch("facebook_downloader.queue.reel", fake),
             contextlib.redirect_stdout(io.StringIO()) as out,
         ):
-            self.assertEqual(asyncio.run(download(context, self.history, jobs)), 1)
+            self.assertEqual(
+                asyncio.run(download(context, self.history, jobs, source=self.source)),
+                1,
+            )
         self.assertNotIn("private URL", out.getvalue())
         context.cookies.assert_awaited_once()
         self.assertEqual(peak, 3)
-        self.assertEqual(sum(self.history.done(i) for i, _ in jobs), 8)
+        self.assertEqual(sum(self.history.done(self.source, i) for i, _ in jobs), 8)
 
     def test_rate_limit_stops_queue(self):
         jobs = [(Media("photo", str(n)), "Demo") for n in range(6)]
@@ -182,7 +170,11 @@ class Storage(unittest.TestCase):
             "facebook_downloader.queue.photo", side_effect=StopRun("rate limit")
         ) as fake:
             with self.assertRaises(StopRun):
-                asyncio.run(download(AsyncMock(), self.history, jobs))
+                asyncio.run(
+                    download(
+                        AsyncMock(), self.history, jobs, source=Media("photos", "42")
+                    )
+                )
             fake.assert_awaited_once()
 
     @unittest.skipUnless(

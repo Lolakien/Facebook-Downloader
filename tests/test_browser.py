@@ -290,7 +290,9 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
             patch("facebook_downloader.queue.reel", side_effect=local_video) as video,
         ):
             self.assertEqual(await run(args, [source], self.history), 0)
-            self.assertIn("Selected=1890 Saved=1890 Skipped=0 Errors=0", log.getvalue())
+            self.assertIn(
+                "Selected=1890 Saved=1890 Moved=0 Skipped=0 Errors=0", log.getvalue()
+            )
             self.assertEqual(video.call_count, 1890)
             self.assertEqual(
                 [int(i.id) for i, _ in self.history.items(source)], list(range(1, 1891))

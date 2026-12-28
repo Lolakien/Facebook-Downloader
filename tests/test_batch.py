@@ -56,9 +56,9 @@ class BatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.history.items(b), [(item, "Two")])
         old = self.root / "legacy.jpg"
         old.write_bytes(b"old")
-        self.history.finish(item, old)
-        self.assertTrue(self.history.done(item))
-        self.assertEqual(self.history.destination(item), self.root)
+        self.history.finish(a, item, old)
+        self.assertTrue(self.history.done(a, item))
+        self.assertEqual(self.history.destination(item), self.root / "Photos")
 
     async def test_many_profiles_one_login_duplicate_and_resume(self):
         sources = [Media("photos", str(i)) for i in range(1, 101)]
@@ -88,8 +88,10 @@ class BatchTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertEqual(await run(args, sources, self.history), 0)
             login.assert_awaited_once()
-            self.assertIn("Selected=200 Saved=101 Skipped=99 Errors=0", log.getvalue())
-            self.assertEqual(worker.await_count, 101)
+            self.assertIn(
+                "Selected=200 Saved=200 Moved=0 Skipped=0 Errors=0", log.getvalue()
+            )
+            self.assertEqual(worker.await_count, 200)
             self.assertEqual(len(list(self.root.glob("Profile_*/Photos"))), 100)
             self.assertTrue((self.root / "Profile_1/Photos/500.jpg").is_file())
             missing = self.root / "Profile_71/Photos/71.jpg"
@@ -102,4 +104,4 @@ class BatchTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(missing.is_file())
             self.assertEqual(collector.await_count, 100)
-            self.assertEqual(worker.await_count, 102)
+            self.assertEqual(worker.await_count, 201)

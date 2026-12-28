@@ -36,11 +36,18 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
             ) as worker,
             patch("facebook_downloader.queue.RETRY_DELAYS", (0.05,)),
         ):
-            self.assertEqual(await download(AsyncMock(), self.history, self.jobs), 0)
+            self.assertEqual(
+                await download(
+                    AsyncMock(), self.history, self.jobs, source=Media("photos", "9")
+                ),
+                0,
+            )
             self.assertEqual(
                 [call.args[1].id for call in worker.await_args_list], ["1", "2", "1"]
             )
-            self.assertTrue(all(self.history.done(i) for i, _ in self.jobs))
+            self.assertTrue(
+                all(self.history.done(Media("photos", "9"), i) for i, _ in self.jobs)
+            )
 
     async def test_retry_budget(self):
         self.assertEqual(RETRY_DELAYS, (2, 5, 10))
@@ -51,10 +58,16 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
             patch("facebook_downloader.queue.RETRY_DELAYS", (0, 0, 0)),
         ):
             self.assertEqual(
-                await download(AsyncMock(), self.history, self.jobs[:1]), 1
+                await download(
+                    AsyncMock(),
+                    self.history,
+                    self.jobs[:1],
+                    source=Media("photos", "9"),
+                ),
+                1,
             )
             self.assertEqual(worker.await_count, 4)
-            self.assertFalse(self.history.done(self.jobs[0][0]))
+            self.assertFalse(self.history.done(Media("photos", "9"), self.jobs[0][0]))
 
     async def test_stop_discards_retry(self):
         with patch(
@@ -62,7 +75,9 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
             side_effect=[TimeoutError(), StopRun("rate limit")],
         ) as worker:
             with self.assertRaises(StopRun):
-                await download(AsyncMock(), self.history, self.jobs)
+                await download(
+                    AsyncMock(), self.history, self.jobs, source=Media("photos", "9")
+                )
             self.assertEqual(worker.await_count, 2)
 
     async def test_no_retry_permanent(self):
@@ -70,7 +85,13 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
             "facebook_downloader.queue.photo", side_effect=ValueError("HTTP 404")
         ) as worker:
             self.assertEqual(
-                await download(AsyncMock(), self.history, self.jobs[:1]), 1
+                await download(
+                    AsyncMock(),
+                    self.history,
+                    self.jobs[:1],
+                    source=Media("photos", "9"),
+                ),
+                1,
             )
             self.assertEqual(worker.await_count, 1)
 
@@ -91,5 +112,10 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
                 DownloadError("HTTP Error 429"),
             ]
             with self.assertRaisesRegex(StopRun, "limited access"):
-                await download(context, self.history, [(item, "Demo")])
+                await download(
+                    context,
+                    self.history,
+                    [(item, "Demo")],
+                    source=Media("reels_tab", "9"),
+                )
             self.assertEqual(extract.call_count, 2)

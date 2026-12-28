@@ -22,7 +22,9 @@ def resume_records(history, source, args):
     if not known:
         raise ValueError("No saved scan for this source. Run without --resume first.")
     pending = [
-        (item, args.name or name) for item, name in known if not history.done(item)
+        (item, args.name or name)
+        for item, name in known
+        if not history.done(source, item)
     ]
     return pending[: args.limit], "resume"
 
@@ -37,7 +39,7 @@ def export_scan(history, source, records):
 
 async def run(args, targets, history):
     failed = 0
-    scanned = skipped = saved = 0
+    scanned = skipped = saved = moved = 0
     if not args.scan_only and any(TABS.get(t.kind, t.kind) == "reel" for t in targets):
         check_dependencies()
     async with session() as context:
@@ -68,20 +70,37 @@ async def run(args, targets, history):
             if args.scan_only:
                 export_scan(history, source, records)
                 continue
-            pending = (
-                records
-                if args.resume
-                else [(item, name) for item, name in records if not history.done(item)]
-            )
-            skipped += len(records) - len(pending)
-            failures = await download(context, history, pending, source=source)
+            pending = []
+            counts = {"moved": 0, "skipped": 0}
+            failures = 0
+            for item, name in records:
+                try:
+                    action = history.prepare(source, item, name)
+                except (FileExistsError, ValueError) as exc:
+                    history.failed(source, item)
+                    print(f"Failed {item.id}: {brief(exc)}")
+                    failures += 1
+                    continue
+                if action == "download":
+                    pending.append((item, name))
+                else:
+                    counts[action] += 1
+                    if action == "moved":
+                        print(f"Moved {item.kind} {item.id}", flush=True)
+            moved += counts["moved"]
+            skipped += counts["skipped"]
+            download_errors = await download(context, history, pending, source=source)
+            failures += download_errors
             failed += failures
-            saved += len(pending) - failures
+            saved += len(pending) - download_errors
             print(
-                f"{source.kind} {source.id}: Saved={len(pending) - failures} Skipped={len(records) - len(pending)} DownloadErrors={failures}",
+                f"{source.kind} {source.id}: Saved={len(pending) - download_errors} "
+                f"Moved={counts['moved']} Skipped={counts['skipped']} DownloadErrors={failures}",
                 flush=True,
             )
-    print(f"Selected={scanned} Saved={saved} Skipped={skipped} Errors={failed}")
+    print(
+        f"Selected={scanned} Saved={saved} Moved={moved} Skipped={skipped} Errors={failed}"
+    )
     return 1 if failed else 0
 
 
@@ -132,6 +151,9 @@ def main(argv=None):
         print(
             f"Browser {type(exc).__name__}. Check Chromium installation and browser window."
         )
+        return 2
+    except ValueError as exc:
+        print(f"Storage error: {brief(exc)}")
         return 2
     except (OSError, sqlite3.Error) as exc:
         print(
