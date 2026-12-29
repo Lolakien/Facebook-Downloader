@@ -220,7 +220,7 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("429", w.status.text())
             self.assertFalse(w.online)
 
-    def test_reels_all_across_multiple_waves(self):
+    def test_reels_all_serial_with_responsive_ui(self):
         import subprocess
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -304,7 +304,9 @@ class DesktopTests(unittest.TestCase):
                 patch.object(worker, "collect", collect),
             ):
                 w.start.click()
+                self.assertFalse(w.table.timer.isActive())
                 self.wait(lambda: not w.busy)
+                self.assertTrue(w.table.timer.isActive())
                 timer.stop()
                 self.assertEqual(w.counts["Completed"], 10, w.status.text())
                 self.assertEqual(len(list(self.root.rglob("Demo-*.mp4"))), 10)

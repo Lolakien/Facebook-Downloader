@@ -325,6 +325,8 @@ class Window(QWidget):
         self.settings.setValue("root", str(self.job.root))
         self.reset()
         self.busy = True
+        # Defer new local FFmpeg previews while the engine is busy.
+        self.table.timer.stop()
         self.started = time.monotonic()
         if self.online:
             self.worker.submit(self.job)
@@ -377,6 +379,7 @@ class Window(QWidget):
 
     def finish(self, status):
         self.busy = False
+        self.table.timer.start()
         self.status.setText(status)
         self.speeds.clear()
         self.status.setToolTip(status)

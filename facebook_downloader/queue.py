@@ -1,4 +1,4 @@
-"""Bounded download workers and retries for one source at a time."""
+"""Sequential downloads and retries for one source at a time."""
 
 import asyncio
 import heapq
@@ -63,7 +63,6 @@ async def download(context, history, jobs, *, source):
     pending = deque(enumerate(jobs))
     retries = []
     loop = asyncio.get_running_loop()
-    halted = asyncio.Event()
     if not jobs:
         return 0
     output = history.destination(source)
@@ -72,29 +71,16 @@ async def download(context, history, jobs, *, source):
         await context.cookies([ROOT, "https://m.facebook.com"]) if is_video else []
     )
     stop = threading.Event()
-    errors = []
     completed = 0
 
-    def halt(error):
-        if not stop.is_set():
-            errors.append(error)
-        stop.set()
-        halted.set()
-
-    async def worker():
-        nonlocal completed
-        while not stop.is_set() and (pending or retries):
+    try:
+        while pending or retries:
             # Claim a due retry, otherwise keep processing new items.
             if retries and (not pending or retries[0][0] <= loop.time()):
                 due, index, attempt, item, name = heapq.heappop(retries)
                 remaining = due - loop.time()
                 if remaining > 0:
-                    try:
-                        await asyncio.wait_for(halted.wait(), remaining)
-                        return
-                    except TimeoutError:
-                        if stop.is_set():
-                            return
+                    await asyncio.sleep(remaining)
             else:
                 index, (item, name) = pending.popleft()
                 attempt = 0
@@ -115,15 +101,13 @@ async def download(context, history, jobs, *, source):
                     f"OK {item.id} ({path.suffix[1:]}, {path.stat().st_size:,} bytes)",
                     flush=True,
                 )
-            except StopRun as exc:
-                halt(exc)
-            except Exception as exc:  # noqa: BLE001 - isolate item failures, never log signed URLs.
-                if stop.is_set():
-                    return
+            except StopRun:
+                raise
+            except Exception as exc:  # Isolate item failures, never log signed URLs.
                 if isinstance(exc, BrowserError) and (
                     context.browser is None or not context.browser.is_connected()
                 ):
-                    halt(StopRun("Browser disconnected."))
+                    raise StopRun("Browser disconnected.") from exc
                 elif path is None and retryable(exc) and attempt < len(RETRY_DELAYS):
                     report("item", item, "Retry", brief(exc))
                     delay = RETRY_DELAYS[attempt]
@@ -138,13 +122,6 @@ async def download(context, history, jobs, *, source):
                     history.failed(source, item)
                     report("item", item, "Failed", brief(exc))
                     print(f"Failed {item.id}: {brief(exc)}", flush=True)
-
-    try:
-        await asyncio.gather(
-            *(worker() for _ in range(min(len(jobs), 3 if is_video else 1)))
-        )
     finally:
         stop.set()
-    if errors:
-        raise errors[0]
     return len(jobs) - completed
