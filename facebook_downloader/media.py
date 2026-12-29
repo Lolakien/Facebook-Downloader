@@ -15,6 +15,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
 from .browser import StopRun, check_access
+from .events import report
 from .model import ROOT, clean_name, parse_link
 
 
@@ -102,7 +103,22 @@ def publish(path, output, name, quality, item):
 
 
 def reel(item, name, output, cookies, stop):
-    def progress(_):
+    from time import monotonic
+
+    last = 0.0
+
+    def progress(info):
+        nonlocal last
+        now = monotonic()
+        if now - last >= 0.25:
+            last = now
+            report(
+                "transfer",
+                item,
+                info.get("downloaded_bytes") or 0,
+                info.get("total_bytes") or info.get("total_bytes_estimate"),
+                info.get("speed") or 0,
+            )
         if stop.is_set():
             raise StopRun("Queue stopped.")
 

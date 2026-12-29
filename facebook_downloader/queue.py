@@ -9,6 +9,7 @@ from playwright.async_api import Error as BrowserError
 from playwright.async_api import TimeoutError as BrowserTimeout
 
 from .browser import StopRun
+from .events import report
 from .media import TemporaryFailure, photo, reel
 from .model import ROOT
 
@@ -99,6 +100,7 @@ async def download(context, history, jobs, *, source):
                 attempt = 0
             path = None
             try:
+                report("item", item, "Downloading")
                 print(f"Start {item.kind} {item.id}", flush=True)
                 if is_video:
                     path = await asyncio.to_thread(
@@ -107,6 +109,7 @@ async def download(context, history, jobs, *, source):
                 else:
                     path = await photo(context, item, name, output)
                 history.finish(source, item, path)
+                report("item", item, "Completed", path)
                 completed += 1
                 print(
                     f"OK {item.id} ({path.suffix[1:]}, {path.stat().st_size:,} bytes)",
@@ -122,6 +125,7 @@ async def download(context, history, jobs, *, source):
                 ):
                     halt(StopRun("Browser disconnected."))
                 elif path is None and retryable(exc) and attempt < len(RETRY_DELAYS):
+                    report("item", item, "Retry", brief(exc))
                     delay = RETRY_DELAYS[attempt]
                     heapq.heappush(
                         retries, (loop.time() + delay, index, attempt + 1, item, name)
@@ -132,6 +136,7 @@ async def download(context, history, jobs, *, source):
                     )
                 else:
                     history.failed(source, item)
+                    report("item", item, "Failed", brief(exc))
                     print(f"Failed {item.id}: {brief(exc)}", flush=True)
 
     try:
