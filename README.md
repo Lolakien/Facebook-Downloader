@@ -35,10 +35,10 @@ Lưu file UTF-8, mỗi dòng một URL. Dòng trống và dòng bắt đầu b�
 
 | Dạng đường dẫn sau https://www.facebook.com | Phạm vi |
 |---|---|
-| `/profile.php?id=123456789` | Reels rồi Photos của profile này |
 | `/profile.php?id=123456789&sk=reels_tab` hoặc `/example.name/reels/` | Chỉ Reels |
 | `/profile.php?id=123456789&sk=photos` hoặc `/example.name/photos/` | Chỉ Photos |
-| `/reel/123` hoặc `/photo.php?fbid=123` | Một media |
+
+Chỉ nhận hai loại tab trên. Để tải cả hai, nhập hai URL riêng. URL profile chung, Reel hoặc ảnh riêng lẻ, bài viết và album đều bị từ chối trước khi mở Chromium.
 
 Khi kết hợp URL trực tiếp và file, các URL trực tiếp được xử lý trước. Nguồn trùng sau chuẩn hóa chỉ chạy một lần. Nên dùng cùng một kiểu định danh cho mỗi profile vì tên người dùng và ID số có thể trỏ tới cùng tài khoản. Nếu URL không hợp lệ, sửa dòng được báo trước khi bắt đầu.
 
@@ -61,25 +61,14 @@ Mỗi thư mục dưới đây có một file `history.sqlite3` riêng. File TXT
 
 | Nguồn | Thư mục mặc định |
 |---|---|
-| Single Reel | `downloads/Reels/` |
-| Single Photo | `downloads/Photos/` |
 | Profile Reels | `downloads/Profile_<ID hoặc username>/Reels/` |
 | Profile Photos | `downloads/Profile_<ID hoặc username>/Photos/` |
 
-Mỗi lịch sử lưu loại media, ID, URL Facebook chuẩn, tên, đường dẫn tương đối từ thư mục đầu ra, chất lượng, số byte, thời điểm tải UTC và trạng thái. `global_index.sqlite3` ở thư mục gốc tra cứu các vị trí theo loại media, ID và profile. Mỗi thư mục `--output` là một thư viện độc lập. Không so sánh nội dung hoặc tính hash.
+Lịch sử mỗi tab lưu ID, URL, tên, đường dẫn tương đối, chất lượng, kích thước, thời điểm tải UTC và trạng thái. Cùng ID ở hai profile được tải độc lập. Trong cùng tab, chương trình bỏ qua file đã hoàn thành nếu file còn tồn tại và đúng kích thước. Khi tải thành công, `Selected = Saved + Skipped`.
 
-| Đã có file đúng kích thước | Yêu cầu mới với cùng loại và ID | Xử lý |
-|---|---|---|
-| Single | Single | Bỏ qua |
-| Single | Profile A | Chuyển sang Profile A và đổi tên theo tên profile hoặc `--name`, giữ nguyên chất lượng, phần mở rộng và thời điểm tải |
-| Profile A | Single hoặc Profile A | Bỏ qua |
-| Profile A | Profile B | Tải thêm bản độc lập vào Profile B |
+Các thư mục Single cũ, `downloads/history.sqlite3` và `global_index.sqlite3` được giữ nguyên và không còn được sử dụng. Nếu media chỉ có ở Single, lượt tải từ profile sẽ lưu một bản riêng. Giữ nguyên các file `history.sqlite3` trong từng thư mục Profile. Không cần chuyển đổi lại.
 
-Sau khi chuyển, lịch sử Single ghi `Moved` kèm đường dẫn mới, còn Profile ghi `Completed`. Nếu file đích đã tồn tại mà không xác minh được qua lịch sử, ứng dụng báo lỗi và giữ nguyên cả hai file. Nếu bị ngắt giữa lúc chuyển và ghi lịch sử, hãy mở lại ứng dụng với cùng thư mục đầu ra để hoàn tất bước ghi nhận. Giữ cả chỉ mục và lịch sử cục bộ. Khi thiếu chỉ mục, ứng dụng dựng lại từ các bản ghi đã hoàn thành.
-
-`--scan-only` chỉ ghi danh sách và lịch sử quét. `--resume` xử lý các mục còn thiếu của từng nguồn, bao gồm việc chuyển từ Single nếu có sẵn. Trong một lượt tải không lỗi, `Selected = Saved + Moved + Skipped`. Mỗi lần chọn một mục từ một nguồn được tính riêng, kể cả khi cùng một ID được chọn ở nhiều nguồn.
-
-Sau khi chuyển thư viện, có thể giữ `downloads/history.sqlite3` làm bản sao lưu. Ứng dụng chỉ đọc lịch sử trong từng thư mục media để dựng lại chỉ mục. Nếu còn thư viện dùng cấu trúc cũ, hãy hoàn tất chuyển đổi bằng công cụ trên nhánh `feature/manual-session` trước khi dùng bản này.
+Danh sách TXT do `--scan-only` xuất ra chứa URL từng media để đối chiếu. Để tiếp tục tải, dùng `--resume` với URL tab ban đầu hoặc file danh sách tab.
 
 ## Kiểm thử
 
@@ -91,11 +80,11 @@ $photos = Read-Host "URL Photos Tab"
 & $python -m facebook_downloader --limit 3 $reels $photos
 ```
 
-Dán từng URL khi PowerShell hỏi. Hỗ trợ hai dạng tab `profile.php?id=...&sk=reels_tab` và `profile.php?id=...&sk=photos`. Có thể thay bằng một URL đơn dạng `/reel/ID` hoặc `/photo.php?fbid=ID`. Khi gõ URL trực tiếp trong lệnh PowerShell, đặt URL trong dấu nháy để giữ ký tự `&`.
+Dán từng URL khi PowerShell hỏi. Hỗ trợ hai dạng tab `profile.php?id=...&sk=reels_tab` và `profile.php?id=...&sk=photos`. Khi gõ URL trực tiếp trong lệnh PowerShell, đặt URL trong dấu nháy để giữ ký tự `&`.
 
 1. Mỗi lệnh truy cập Facebook mở một phiên Chromium tạm. Đăng nhập thủ công trực tiếp trong Chromium. Không nhập mật khẩu vào PowerShell.
 2. Chương trình chờ tối đa 10 phút và tự chạy tiếp khi nhận diện đăng nhập thành công. Không cần nhấn Enter. Giữ Chromium mở cho đến khi lệnh kết thúc. Mọi URL trong cùng lệnh dùng chung phiên. Cả `--scan-only` và `--resume` đều truy cập Facebook.
-3. Với hai tab có đủ dữ liệu, lần thử mới sẽ chọn 3 Reel và 3 ảnh. Kiểm tra kết quả `Selected=6 Saved=6 Moved=0 Skipped=0 Errors=0`, mở file và so sánh ID với URL. Nếu chạy lại, các file đã lưu được tính vào `Skipped`.
+3. Với hai tab có đủ dữ liệu, lần thử mới sẽ chọn 3 Reel và 3 ảnh. Kiểm tra kết quả `Selected=6 Saved=6 Skipped=0 Errors=0`, mở file và so sánh ID với URL. Nếu chạy lại, các file đã lưu được tính vào `Skipped`.
 4. Kiểm tra đúng người đăng, âm thanh nếu video có tiếng, chất lượng và ID. Nếu có lỗi, chia sẻ mã lỗi và số đếm đã ẩn thông tin riêng tư. Đừng gửi cookie, mã đăng nhập, CSDL, URL ảnh tạm hay dữ liệu cá nhân vào issue công khai.
 
 ## Quét và tải hàng loạt
@@ -133,7 +122,7 @@ Trong PowerShell với môi trường ảo đang bật và hai biến URL đã k
 python -m facebook_downloader $reels $photos
 ```
 
-Đối chiếu số ID duy nhất theo từng tab. Khi kết thúc bình thường, kiểm tra tổng `Saved`, `Moved` và `Skipped` bằng `Selected` và `Errors=0`. Số này chỉ bao gồm mục tìm thấy. Nếu quá trình quét bị ngắt hoặc báo `stalled`, chạy lại lệnh trên để tìm thêm ID. Nếu đã quét hết hai tab và chỉ cần tải các mục còn thiếu, dùng `python -m facebook_downloader --resume $reels $photos` với cùng thư mục đầu ra.
+Đối chiếu số ID duy nhất theo từng tab. Khi kết thúc bình thường, kiểm tra tổng `Saved` và `Skipped` bằng `Selected` và `Errors=0`. Số này chỉ bao gồm mục tìm thấy. Nếu quá trình quét bị ngắt hoặc báo `stalled`, chạy lại lệnh trên để tìm thêm ID. Nếu đã quét hết hai tab và chỉ cần tải các mục còn thiếu, dùng `python -m facebook_downloader --resume $reels $photos` với cùng thư mục đầu ra.
 
 ## Phạm vi quét Photos và Reels
 

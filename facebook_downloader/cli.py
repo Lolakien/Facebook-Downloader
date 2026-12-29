@@ -27,8 +27,8 @@ def export_scan(history, source, records):
 
 async def run(args, targets, history):
     failed = 0
-    scanned = skipped = saved = moved = 0
-    if not args.scan_only and any(TABS.get(t.kind, t.kind) == "reel" for t in targets):
+    scanned = skipped = saved = 0
+    if not args.scan_only and any(TABS[t.kind] == "reel" for t in targets):
         check_dependencies()
     async with session() as context:
         await login(context)
@@ -62,37 +62,26 @@ async def run(args, targets, history):
             if args.scan_only:
                 export_scan(history, source, records)
                 continue
-            pending = []
-            counts = {"moved": 0, "skipped": 0}
-            failures = 0
-            for item, name in records:
-                try:
-                    action = history.prepare(source, item, name)
-                except (FileExistsError, ValueError) as exc:
-                    history.failed(source, item)
-                    print(f"Failed {item.id}: {brief(exc)}")
-                    failures += 1
-                    continue
-                if action == "download":
-                    pending.append((item, name))
-                else:
-                    counts[action] += 1
-                    if action == "moved":
-                        print(f"Moved {item.kind} {item.id}", flush=True)
-            moved += counts["moved"]
-            skipped += counts["skipped"]
+            pending = (
+                records
+                if args.resume
+                else [
+                    (item, name)
+                    for item, name in records
+                    if not history.done(source, item)
+                ]
+            )
+            already_saved = len(records) - len(pending)
+            skipped += already_saved
             download_errors = await download(context, history, pending, source=source)
-            failures += download_errors
-            failed += failures
+            failed += download_errors
             saved += len(pending) - download_errors
             print(
                 f"{source.kind} {source.id}: Saved={len(pending) - download_errors} "
-                f"Moved={counts['moved']} Skipped={counts['skipped']} DownloadErrors={failures}",
+                f"Skipped={already_saved} DownloadErrors={download_errors}",
                 flush=True,
             )
-    print(
-        f"Selected={scanned} Saved={saved} Moved={moved} Skipped={skipped} Errors={failed}"
-    )
+    print(f"Selected={scanned} Saved={saved} Skipped={skipped} Errors={failed}")
     return 1 if failed else 0
 
 
@@ -101,7 +90,7 @@ def main(argv=None):
         description="Download authorized Facebook Reels and Photos with manual sign-in in a temporary Chromium session."
     )
     p.add_argument(
-        "urls", nargs="*", help="Quoted profile.php tab or single reel/photo links"
+        "urls", nargs="*", help="Quoted Facebook profile Reels or Photos tab URLs"
     )
     p.add_argument(
         "--input", type=Path, help="UTF-8 text file, one Facebook URL per line"

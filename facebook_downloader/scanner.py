@@ -106,8 +106,7 @@ async def collect(
     context, source, history, limit=None, name=None, *, delay=1.0, idle_limit=6
 ):
     if source.kind not in TABS:
-        history.add(source, name or "Facebook", [source])
-        return [(source, name)], "single"
+        raise ValueError("Expected a profile tab")
     page = await context.new_page()
     seen = {}
     idle = stalled = 0
