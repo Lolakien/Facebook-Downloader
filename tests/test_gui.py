@@ -219,3 +219,127 @@ class DesktopTests(unittest.TestCase):
             self.wait(lambda: w.worker is None)
             self.assertIn("429", w.status.text())
             self.assertFalse(w.online)
+
+    def test_reels_all_across_multiple_waves(self):
+        import subprocess
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from unittest.mock import AsyncMock, Mock
+
+        from PySide6.QtCore import QTimer
+        from yt_dlp import YoutubeDL
+        from yt_dlp.extractor.common import InfoExtractor
+
+        @asynccontextmanager
+        async def session():
+            yield Mock(cookies=AsyncMock(return_value=[]))
+
+        async def collect(ctx, source, history, limit, name):
+            self.assertIsNone(limit)
+            items = [Media("reel", str(i)) for i in range(101, 111)]
+            history.add(source, "Demo", items)
+            report("found", items)
+            return [(item, "Demo") for item in items], "grid-end"
+
+        clip = self.root / "fixture.mp4"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=blue:s=90x160:d=0.4",
+                "-c:v",
+                "mpeg4",
+                str(clip),
+            ],
+            check=True,
+        )
+        body = clip.read_bytes()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Type", "video/mp4")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+
+        class FixtureIE(InfoExtractor):
+            _VALID_URL = r"https://www\.facebook\.com/reel/(?P<id>\d+)"
+
+            def _real_extract(self, url):
+                return {
+                    "id": self._match_id(url),
+                    "title": "Test",
+                    "url": f"http://127.0.0.1:{server.server_port}/media.mp4",
+                    "ext": "mp4",
+                }
+
+        def local_ydl(opts):
+            ydl = YoutubeDL(opts, auto_init=False)
+            ydl.add_info_extractor(FixtureIE())
+            return ydl
+
+        with patch("facebook_downloader.media.YoutubeDL", local_ydl):
+            w = self.w
+            w.url.setText("https://www.facebook.com/demo/reels/")
+            ticks = []
+            timer = QTimer(w)
+            timer.timeout.connect(lambda: ticks.append(w.counts["Completed"]))
+            timer.start(20)
+            with (
+                patch.object(worker, "session", session),
+                patch.object(worker, "login"),
+                patch.object(worker, "collect", collect),
+            ):
+                w.start.click()
+                self.wait(lambda: not w.busy)
+                timer.stop()
+                self.assertEqual(w.counts["Completed"], 10, w.status.text())
+                self.assertEqual(len(list(self.root.rglob("Demo-*.mp4"))), 10)
+                self.assertTrue(any(3 <= n < 10 for n in ticks), ticks)
+                self.wait(lambda: any(w.model.cache.values()))
+                w.login.click()
+                self.wait(lambda: w.worker is None)
+
+    def test_preview_cannot_block_ui_after_first_three(self):
+        import threading
+
+        from PySide6.QtCore import QTimer
+
+        from facebook_downloader.gui_debug import snapshot
+
+        release = threading.Event()
+        entered = threading.Event()
+
+        def slow(path):
+            entered.set()
+            release.wait(3)
+            return b""
+
+        w = self.w
+        items = [Media("reel", str(i)) for i in range(6)]
+        w.model.add(items)
+        for item in items[:3]:
+            w.model.update(item, "Completed", self.root / f"{item.id}.mp4")
+        with patch("facebook_downloader.gui_list.thumbnail", slow):
+            try:
+                w.table.preview()
+                self.wait(entered.is_set)
+                QTimer.singleShot(10, lambda: w.filter("Completed"))
+                self.wait(lambda: w.table.proxy.rowCount() == 3)
+                self.assertFalse(w.table.future.done())
+                self.assertIn("slow", snapshot("checking", "Downloading", 3))
+            finally:
+                release.set()

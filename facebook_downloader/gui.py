@@ -4,6 +4,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
+from queue import Empty
 
 from PIL import Image
 from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .gui_debug import Watchdog
 from .gui_list import COLORS, MediaView
 from .gui_style import (
     DEFAULTS,
@@ -203,6 +205,9 @@ class Window(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(400)
+        self.pump = QTimer(self)
+        self.pump.timeout.connect(self.process_events)
+        self.watchdog = Watchdog()
         self.reset()
         self.validate()
         self.paint_wall()
@@ -309,8 +314,8 @@ class Window(QWidget):
 
     def connect_browser(self, job):
         self.worker = Worker(job)
-        self.worker.event.connect(self.receive, Qt.QueuedConnection)
-        self.worker.finished.connect(self.disconnected, Qt.QueuedConnection)
+        self.pump.start(30)
+        self.watchdog.start()
         self.status.setText("Sign in manually in Chromium")
         self.worker.start()
         self.validate()
@@ -336,15 +341,37 @@ class Window(QWidget):
             self.login.setEnabled(False)
             self.start.setEnabled(False)
 
-    def disconnected(self):
+    def process_events(self):
+        # No Qt calls from yt-dlp threads. Leave time for paint/input even
+        # when thousands of cached items are reported at once.
         worker = self.worker
+        if worker is None:
+            return
+        self.watchdog.beat(
+            self.phase if self.busy else "Idle", self.counts["Completed"]
+        )
+        deadline = time.monotonic() + 0.008
+        for _ in range(100):
+            try:
+                key, args = worker.events.get_nowait()
+            except Empty:
+                if not worker.is_alive() and worker.events.empty():
+                    self.disconnected()
+                return
+            self.receive(key, args)
+            if time.monotonic() >= deadline:
+                return
+
+    def disconnected(self):
+        self.pump.stop()
+        self.watchdog.stop()
+        message = self.worker.message
         self.worker = None
         self.online = False
         for item, state, _, _ in self.model.rows:
             if state in ("Downloading", "Retry"):
                 self.model.update(item, "Stopped")
-        self.finish(worker.message)
-        worker.deleteLater()
+        self.finish(message)
         if self.closing:
             self.close()
 
@@ -426,9 +453,7 @@ class Window(QWidget):
             self.closing = True
             self.stop()
             return
-        self.table.timer.stop()
-        self.table.proc.kill()
-        self.table.proc.waitForFinished(1000)
+        self.table.shutdown()
         event.accept()
 
 

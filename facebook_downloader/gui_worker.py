@@ -3,9 +3,10 @@
 import asyncio
 from dataclasses import dataclass
 from pathlib import Path
+from queue import SimpleQueue
+from threading import Thread
 
 from playwright.async_api import Error as BrowserError
-from PySide6.QtCore import QThread, Signal
 
 from .browser import StopRun, login, session
 from .cli import export_scan
@@ -86,24 +87,23 @@ async def execute(context, job):
         history.close()
 
 
-class Worker(QThread):
-    event = Signal(str, object)
-
+class Worker(Thread):
     def __init__(self, job=None):
-        super().__init__()
+        super().__init__(name="facebook-engine")
+        self.events = SimpleQueue()
         self.first = job
         self.loop = self.task = self.commands = None
         self.ending = False
         self.message = "Signed out"
 
     def send(self, key, *values):
-        self.event.emit(key, values)
+        self.events.put((key, values))
 
     def submit(self, job):
         try:
             self.loop.call_soon_threadsafe(self.commands.put_nowait, job)
         except RuntimeError:
-            return  # Browser already closed, finished signal will reset the UI.
+            return  # Browser already closed, the event pump will reset the UI.
 
     def stop(self):
         if self.ending:

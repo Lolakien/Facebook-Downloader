@@ -1,10 +1,11 @@
 """Virtual media list. Extract thumbnails only for visible local files."""
 
+import subprocess
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import (
     QAbstractTableModel,
-    QProcess,
     QSize,
     QSortFilterProxyModel,
     Qt,
@@ -86,6 +87,41 @@ class MediaModel(QAbstractTableModel):
             return QColor(COLORS.get(state, "#abb8d0"))
 
 
+def thumbnail(path):
+    try:
+        return subprocess.run(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-threads",
+                "1",
+                "-protocol_whitelist",
+                "file,pipe",
+                "-i",
+                str(path),
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=58:44:force_original_aspect_ratio=decrease",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "png",
+                "pipe:1",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return b""
+
+
 class MediaView(QTableView):
     def __init__(self):
         super().__init__()
@@ -109,13 +145,25 @@ class MediaView(QTableView):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.preview)
         self.timer.start(180)
-        self.proc = QProcess(self)
-        self.proc.finished.connect(self.ready)
-        self.deadline = QTimer(self, singleShot=True)
-        self.deadline.timeout.connect(self.proc.kill)
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="thumbnail")
+        self.future = None
+
+    def shutdown(self):
+        self.timer.stop()
+        self.pool.shutdown(wait=False, cancel_futures=True)
 
     def preview(self):
-        if self.proc.state() != QProcess.NotRunning or not self.isVisible():
+        if self.future is not None:
+            if not self.future.done():
+                return
+            future, self.future = self.future, None
+            path = self.current
+            if path in self.items.cache:
+                pix = QPixmap()
+                if pix.loadFromData(future.result()):
+                    self.items.cache[path] = pix
+                    self.viewport().update()
+        if not self.isVisible():
             return
         start = self.rowAt(0)
         if start < 0:
@@ -124,45 +172,12 @@ class MediaView(QTableView):
             start, min(self.proxy.rowCount(), start + self.height() // 54 + 2)
         ):
             index = self.proxy.mapToSource(self.proxy.index(i, 0))
-            item, state, path, _ = self.items.rows[index.row()]
+            _item, state, path, _ = self.items.rows[index.row()]
             if state not in ("Completed", "Skipped") or path in self.items.cache:
                 continue
-            self.current = (item, path)
+            self.current = path
             self.items.cache[path] = None
             if len(self.items.cache) > 160:
                 self.items.cache.popitem(last=False)
-            self.deadline.start(5000)
-            self.proc.start(
-                "ffmpeg",
-                [
-                    "-nostdin",
-                    "-loglevel",
-                    "error",
-                    "-protocol_whitelist",
-                    "file,pipe",
-                    "-i",
-                    str(path),
-                    "-frames:v",
-                    "1",
-                    "-vf",
-                    "scale=58:44:force_original_aspect_ratio=decrease",
-                    "-f",
-                    "image2pipe",
-                    "-vcodec",
-                    "png",
-                    "pipe:1",
-                ],
-            )
+            self.future = self.pool.submit(thumbnail, path)
             break
-
-    def ready(self, *_):
-        self.deadline.stop()
-        _item, path = self.current
-        pix = QPixmap()
-        if (
-            pix.loadFromData(self.proc.readAllStandardOutput())
-            and path in self.items.cache
-        ):
-            self.items.cache[path] = pix
-            self.viewport().update()
-        self.proc.readAllStandardError()
