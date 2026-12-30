@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "facebook-downloader-cli"
-version = "0.1.0"
-description = "Local CLI to archive authorized Facebook reels and photos"
+version = "1.0.0"
+description = "Local CLI and GUI to archive authorized Facebook reels and photos"
 requires-python = ">=3.11"
 dependencies = [
     "playwright>=1.50,<2",

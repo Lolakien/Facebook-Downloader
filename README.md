@@ -1,6 +1,12 @@
 # Facebook Downloader
 
-Bản CLI và GUI thử nghiệm cho Windows, dùng với nội dung bạn được phép tải và khi có quyền thu thập tự động. Các bài kiểm thử tự động dùng dữ liệu mô phỏng và video cục bộ. Cần xác minh lại trên Facebook với tài khoản của bạn.
+Ứng dụng Windows để lưu Reels và Photos mà bạn có quyền tải và thu thập tự động. GUI nhận một URL tab mỗi lượt. CLI nhận nhiều tab từ dòng lệnh hoặc file UTF-8. Cả hai tải tuần tự và dùng chung lịch sử nếu chọn cùng thư mục gốc và cùng định danh profile.
+
+**Chọn chế độ khi chạy lại**
+
+- **Scan & Download** quét lại tab để tìm cả nội dung mới. File đã hoàn tất và còn đúng kích thước sẽ được bỏ qua.
+- **Resume** chỉ xử lý các mục còn thiếu trong lịch sử. Nếu dừng giữa lúc quét, hãy chọn **Scan & Download** để tìm tiếp.
+- **Scan Only** xuất danh sách URL để đối chiếu. File này chứa URL từng media, không dùng làm danh sách tab đầu vào.
 
 ## Cài đặt lần đầu bằng PowerShell
 
@@ -10,33 +16,31 @@ Yêu cầu Python 3.11 trở lên. Chạy trong thư mục chứa các dự án.
 git clone https://github.com/Lolakien/Facebook-Downloader.git
 Set-Location Facebook-Downloader
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\python.exe -m pip install -e ".[gui]"
 .\.venv\Scripts\python.exe -m playwright install chromium
 Get-Command ffmpeg, ffprobe
 ```
 
-Nếu thiếu FFmpeg, cài bằng `winget install --id Gyan.FFmpeg -e`, sau đó mở lại PowerShell trong thư mục dự án và kiểm tra lại hai lệnh. Chỉ tải ảnh hoặc quét URL thì không cần FFmpeg.
+Nếu chỉ dùng CLI, thay `".[gui]"` bằng `.` trong lệnh cài gói. Nếu thiếu FFmpeg, cài bằng `winget install --id Gyan.FFmpeg -e`, sau đó mở lại PowerShell trong thư mục dự án và kiểm tra lại hai lệnh. Chỉ tải ảnh hoặc quét URL thì không cần FFmpeg.
 
 Để cập nhật bản đã clone, chạy `git pull --ff-only origin main` trên nhánh `main`, sau đó chạy lại hai lệnh cài gói và Chromium.
 
 ## GUI cho Windows
 
-Sau khi cài môi trường và Chromium như trên, mở PowerShell trong thư mục dự án, bật môi trường ảo rồi chạy
+Sau khi cài môi trường và Chromium như trên, mở PowerShell trong thư mục dự án rồi chạy
 
 ```powershell
-python -m pip install -e ".[gui]"
+.\.venv\Scripts\Activate.ps1
 python -m facebook_downloader.gui
 ```
 
-Từ lần sau chỉ cần chạy lệnh thứ hai. Có thể dùng `fb-gui` trong môi trường đã cài gói. CLI vẫn dùng được riêng.
+Khi môi trường ảo đang bật, chỉ cần chạy lệnh thứ hai. Có thể dùng `fb-gui` trong môi trường đã cài gói. CLI vẫn dùng được riêng.
 
 1. Dán đúng một URL tab Reels hoặc Photos theo bảng bên dưới. Kiểm tra **Save Location** và **Folder Name**. Khi đã có dữ liệu, chọn lại thư mục gốc và dùng cùng kiểu URL (ID hoặc username) để khớp với lịch sử cũ. GUI giữ cấu trúc `Profile_<ID hoặc username>/Reels` và `Profile_<ID hoặc username>/Photos`.
 2. Chọn chế độ và **Limit** (0 hiển thị All). **Scan Only** ghi danh sách TXT tại Save Location. **Scan & Download** quét rồi tải. **Resume** đọc các mục còn thiếu của tab từ SQLite, khởi động lại từng file chưa hoàn tất. **Open Folder** mở nơi lưu kết quả của chế độ đang chọn.
 3. **Start** sẽ mở Chromium khi chưa đăng nhập. Có thể bấm **Log in** trước. Đăng nhập thủ công và giữ Chromium mở. Các lượt chạy trong GUI dùng chung phiên tạm. **Stop**, **Log out** hoặc đóng GUI sẽ đóng phiên cục bộ. Stop có thể phải chờ tác vụ đang xử lý dừng. Khi gặp giới hạn truy cập, dừng và kiểm tra tài khoản.
 4. Khi quét, ứng dụng hiển thị số ID đã thấy. Tiến độ tổng sau quét tính cả mục đã bỏ qua và mục lỗi. Tốc độ và phần trăm từng luồng Reel phụ thuộc vào dữ liệu yt-dlp cung cấp. Ảnh hiển thị trạng thái. Thumbnail lấy từ file cục bộ bằng FFmpeg khi hàng đó xuất hiện trên màn hình và tác vụ đã kết thúc hoặc dừng.
 5. **Settings** lưu tùy chỉnh theo người dùng Windows. Ảnh nền được sao chép nguyên định dạng vào `%LOCALAPPDATA%\Facebook Downloader\background\wallpaper.img`. Solid Color giữ bản sao. Reset Default xóa bản sao. Ảnh thay thế chỉ được áp dụng sau khi đọc thành công.
-
-Chạy `python -m unittest discover -v` sau khi cài gói GUI và Chromium để kiểm thử offline. Các bài test dùng dữ liệu giả lập và chặn truy cập Facebook.
 
 ## CLI — Tải nhiều profile trong một lần chạy
 
@@ -91,9 +95,23 @@ Danh sách TXT do `--scan-only` xuất ra chứa URL từng media để đối c
 
 ## Kiểm thử
 
+### Kiểm thử offline
+
+Sau khi cài gói GUI, Chromium và FFmpeg, chạy các lệnh sau. Bộ test dùng dữ liệu mô phỏng và file cục bộ. Kiểm tra cả số test bị bỏ qua nếu thiếu thư viện.
+
 ```powershell
 $python = ".\.venv\Scripts\python.exe"
 & $python -m unittest discover -v
+& $python -m pip check
+git diff --check
+```
+
+### Kiểm tra thủ công với Facebook
+
+Các lệnh sau mở Chromium và tải tối đa ba mục mỗi tab. Chỉ chạy với nguồn bạn được phép sử dụng.
+
+```powershell
+$python = ".\.venv\Scripts\python.exe"
 $reels = Read-Host "URL Reels Tab"
 $photos = Read-Host "URL Photos Tab"
 & $python -m facebook_downloader --limit 3 $reels $photos

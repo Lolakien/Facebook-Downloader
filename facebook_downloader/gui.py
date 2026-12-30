@@ -164,9 +164,11 @@ class Window(QWidget):
         ]
         h = row(body)
         self.metrics = []
-        for title, color in zip(
-            ["Discovered", "Downloaded", "Skipped", "Failed"],
-            ["#edf2ff", COLORS["Completed"], COLORS["Skipped"], COLORS["Failed"]],
+        for title, color in (
+            ("Discovered", "#edf2ff"),
+            ("Downloaded", COLORS["Completed"]),
+            ("Skipped", COLORS["Skipped"]),
+            ("Failed", COLORS["Failed"]),
         ):
             v = panel(h, 1)
             v.addWidget(label(title))
@@ -429,7 +431,7 @@ class Window(QWidget):
     def refresh(self):
         total = len(self.model.rows)
         nums = [self.counts[k] for k in ("Completed", "Skipped", "Failed")]
-        for w, n in zip(self.metrics, [total, *nums]):
+        for w, n in zip(self.metrics, [total, *nums], strict=True):
             w.setText(f"{n:,}")
         n = total if self.phase == "Scanned" else sum(nums)
         unknown = self.busy and self.phase != "Downloading"

@@ -17,6 +17,12 @@ CREATE TABLE IF NOT EXISTS media (
 """
 
 
+def profile_folder(source):
+    if source.kind not in TABS or not re.fullmatch(r"[a-zA-Z0-9.]{1,64}", source.id):
+        raise ValueError("Invalid profile tab")
+    return Path(f"Profile_{source.id}") / FOLDERS[TABS[source.kind]]
+
+
 def quality_of(path, item):
     pattern = r"\d+p" if item.kind == "reel" else r"\d+x\d+"
     match = re.search(rf"-({pattern})-{re.escape(item.id)}$", path.stem)
@@ -29,11 +35,7 @@ class History:
         self.active = self.db = None
 
     def destination(self, source):
-        if source.kind not in TABS or not re.fullmatch(
-            r"[a-zA-Z0-9.]{1,64}", source.id
-        ):
-            raise ValueError("Invalid profile tab")
-        folder = self.output / f"Profile_{source.id}" / FOLDERS[TABS[source.kind]]
+        folder = self.output / profile_folder(source)
         if folder.resolve() != folder or (folder / "history.sqlite3").is_symlink():
             raise OSError("Unsafe history location")
         folder.mkdir(parents=True, exist_ok=True)
@@ -95,30 +97,34 @@ class History:
             raise OSError("Invalid media path")
         return path
 
-    def _valid(self, row):
+    def _valid_path(self, row) -> Path | None:
         if not row or row["status"] != "Completed" or not row["filename"]:
-            return False
+            return None
         path = self._path(row["filename"])
         try:
-            return path.is_file() and path.stat().st_size == row["size"] > 0
+            if path.is_file() and path.stat().st_size == row["size"] > 0:
+                return path
         except FileNotFoundError:
-            return False
+            return None
+        return None
+
+    def completed_path(self, source, item) -> Path | None:
+        self._use(source)
+        row = self.db.execute(
+            "SELECT status,filename,size FROM media WHERE kind=? AND id=?",
+            (item.kind, item.id),
+        ).fetchone()
+        return self._valid_path(row)
 
     def done(self, source, item):
-        self._use(source)
-        return self._valid(
-            self.db.execute(
-                "SELECT status,filename,size FROM media WHERE kind=? AND id=?",
-                (item.kind, item.id),
-            ).fetchone()
-        )
+        return self.completed_path(source, item) is not None
 
     def pending(self, source, limit=None):
         pending = []
         found = False
         for row in self._rows(source):
             found = True
-            if not self._valid(row):
+            if self._valid_path(row) is None:
                 pending.append((Media(row["kind"], row["id"]), row["name"]))
                 if len(pending) == limit:
                     break

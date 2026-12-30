@@ -108,20 +108,21 @@ async def download(context, history, jobs, *, source):
                     context.browser is None or not context.browser.is_connected()
                 ):
                     raise StopRun("Browser disconnected.") from exc
-                elif path is None and retryable(exc) and attempt < len(RETRY_DELAYS):
-                    report("item", item, "Retry", brief(exc))
+                reason = brief(exc)
+                if path is None and retryable(exc) and attempt < len(RETRY_DELAYS):
+                    report("item", item, "Retry", reason)
                     delay = RETRY_DELAYS[attempt]
                     heapq.heappush(
                         retries, (loop.time() + delay, index, attempt + 1, item, name)
                     )
                     print(
-                        f"Retry {item.id} {attempt + 1}/{len(RETRY_DELAYS)} in {delay}s: {brief(exc)}",
+                        f"Retry {item.id} {attempt + 1}/{len(RETRY_DELAYS)} in {delay}s: {reason}",
                         flush=True,
                     )
                 else:
                     history.failed(source, item)
-                    report("item", item, "Failed", brief(exc))
-                    print(f"Failed {item.id}: {brief(exc)}", flush=True)
+                    report("item", item, "Failed", reason)
+                    print(f"Failed {item.id}: {reason}", flush=True)
     finally:
         stop.set()
     return len(jobs) - completed
