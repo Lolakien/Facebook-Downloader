@@ -1,6 +1,6 @@
 # Facebook Downloader
 
-Bản CLI thử nghiệm cho Windows, dùng với nội dung bạn được phép tải và khi có quyền thu thập tự động. Không có GUI. Các bài kiểm thử tự động dùng dữ liệu mô phỏng và video cục bộ. Cần xác minh lại trên Facebook với tài khoản của bạn.
+Bản CLI và GUI thử nghiệm cho Windows, dùng với nội dung bạn được phép tải và khi có quyền thu thập tự động. Các bài kiểm thử tự động dùng dữ liệu mô phỏng và video cục bộ. Cần xác minh lại trên Facebook với tài khoản của bạn.
 
 ## Cài đặt lần đầu bằng PowerShell
 
@@ -19,7 +19,26 @@ Nếu thiếu FFmpeg, cài bằng `winget install --id Gyan.FFmpeg -e`, sau đó
 
 Để cập nhật bản đã clone, chạy `git pull --ff-only origin main` trên nhánh `main`, sau đó chạy lại hai lệnh cài gói và Chromium.
 
-## Tải nhiều profile trong một lần chạy
+## GUI cho Windows
+
+Sau khi cài môi trường và Chromium như trên, mở PowerShell trong thư mục dự án, bật môi trường ảo rồi chạy
+
+```powershell
+python -m pip install -e ".[gui]"
+python -m facebook_downloader.gui
+```
+
+Từ lần sau chỉ cần chạy lệnh thứ hai. Có thể dùng `fb-gui` trong môi trường đã cài gói. CLI vẫn dùng được riêng.
+
+1. Dán đúng một URL tab Reels hoặc Photos theo bảng bên dưới. Kiểm tra **Save Location** và **Folder Name**. Khi đã có dữ liệu, chọn lại thư mục gốc và dùng cùng kiểu URL (ID hoặc username) để khớp với lịch sử cũ. GUI giữ cấu trúc `Profile_<ID hoặc username>/Reels` và `Profile_<ID hoặc username>/Photos`.
+2. Chọn chế độ và **Limit** (0 hiển thị All). **Scan Only** ghi danh sách TXT tại Save Location. **Scan & Download** quét rồi tải. **Resume** đọc các mục còn thiếu của tab từ SQLite, khởi động lại từng file chưa hoàn tất. **Open Folder** mở nơi lưu kết quả của chế độ đang chọn.
+3. **Start** sẽ mở Chromium khi chưa đăng nhập. Có thể bấm **Log in** trước. Đăng nhập thủ công và giữ Chromium mở. Các lượt chạy trong GUI dùng chung phiên tạm. **Stop**, **Log out** hoặc đóng GUI sẽ đóng phiên cục bộ. Stop có thể phải chờ tác vụ đang xử lý dừng. Khi gặp giới hạn truy cập, dừng và kiểm tra tài khoản.
+4. Khi quét, ứng dụng hiển thị số ID đã thấy. Tiến độ tổng sau quét tính cả mục đã bỏ qua và mục lỗi. Tốc độ và phần trăm từng luồng Reel phụ thuộc vào dữ liệu yt-dlp cung cấp. Ảnh hiển thị trạng thái. Thumbnail lấy từ file cục bộ bằng FFmpeg khi hàng đó xuất hiện trên màn hình và tác vụ đã kết thúc hoặc dừng.
+5. **Settings** lưu tùy chỉnh theo người dùng Windows. Ảnh nền được sao chép nguyên định dạng vào `%LOCALAPPDATA%\Facebook Downloader\background\wallpaper.img`. Solid Color giữ bản sao. Reset Default xóa bản sao. Ảnh thay thế chỉ được áp dụng sau khi đọc thành công.
+
+Chạy `python -m unittest discover -v` sau khi cài gói GUI và Chromium để kiểm thử offline. Các bài test dùng dữ liệu giả lập và chặn truy cập Facebook.
+
+## CLI — Tải nhiều profile trong một lần chạy
 
 Chương trình dùng chung phiên Chromium cho các nguồn, xử lý từng tab theo thứ tự nhập. Trong thư mục dự án, tạo danh sách riêng một lần bằng PowerShell.
 
@@ -102,7 +121,7 @@ Mỗi dòng bên dưới là một lệnh độc lập. Chọn lệnh phù hợp
 & $python -m facebook_downloader $reels $photos
 ```
 
-- Mỗi nguồn được quét rồi xử lý theo thứ tự nhập. Tối đa 3 Reel đồng thời. Ảnh được mở từng trang rồi tải trực tiếp từ CDN theo phiên bản lớn nhất tìm được trong trình xem ảnh. Có thể chỉ định tên bằng `--name "Demo"` và thư mục bằng `--output "D:\Media"`.
+- Mỗi nguồn được quét rồi xử lý theo thứ tự nhập. GUI và CLI tải từng Reel hoặc từng ảnh một. Limit = All vẫn xử lý toàn bộ danh sách. Ảnh được mở từng trang rồi tải trực tiếp từ CDN theo phiên bản lớn nhất tìm được trong trình xem ảnh. Có thể chỉ định tên bằng `--name "Demo"` và thư mục bằng `--output "D:\Media"`.
 - Tên file có dạng `Demo-1080p-123.mp4` hoặc `Demo-2048x1365-456.jpg`. Video lấy cạnh ngắn từ ffprobe. Ảnh lấy kích thước pixel từ Pillow. Khi thiếu tên, chương trình dùng tên dự phòng. Không ghi đè file đã có cùng tên.
 - Chương trình kiểm tra sự tồn tại và kích thước file trước khi bỏ qua. Dùng Ctrl+C để dừng. `--resume` khởi động lại các mục chưa hoàn tất từ đầu file. Nếu bị ngắt lúc quét, chạy lại lệnh thường để tìm cả các mục chưa thấy.
 - `limit` nghĩa là đã đủ số mục yêu cầu, tính cả mục đã tải. Khi dùng `--resume`, giới hạn chỉ tính các mục còn thiếu. `idle` nghĩa là đã tới cuối trang và nhiều lần không thấy ID mới. `stalled` nghĩa là trang không tiến triển. Hai trạng thái cuối đều không chứng minh đã lấy đủ. Chương trình chờ danh sách đầu trang ổn định khoảng một giây (tối đa khoảng ba giây chờ) trước khi chọn ID. Facebook vẫn có thể đổi thứ tự giữa các lần quét. Tab Photos có thể gồm ảnh được gắn thẻ và không tự duyệt từng album con.

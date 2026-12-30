@@ -129,17 +129,19 @@ class Storage(unittest.TestCase):
             )
             self.assertFalse(ydl.cookiejar.get_cookies_for_url("https://example.com/"))
 
-    def test_parallel_limit_and_one_failed_item(self):
+    def test_serial_reels_in_order_and_one_failed_item(self):
         context = AsyncMock()
         context.cookies.return_value = []
         jobs = [(Media("reel", str(i)), "Demo") for i in range(9)]
         self.history.add(self.source, "Demo", [i for i, _ in jobs])
         active = peak = 0
+        order = []
         lock = threading.Lock()
 
         def fake(item, name, output, cookies, stop):
             nonlocal active, peak
             with lock:
+                order.append(item.id)
                 active += 1
                 peak = max(active, peak)
             time.sleep(0.05)
@@ -161,7 +163,8 @@ class Storage(unittest.TestCase):
             )
         self.assertNotIn("private URL", out.getvalue())
         context.cookies.assert_awaited_once()
-        self.assertEqual(peak, 3)
+        self.assertEqual(peak, 1)
+        self.assertEqual(order, [item.id for item, _ in jobs])
         self.assertEqual(sum(self.history.done(self.source, i) for i, _ in jobs), 8)
 
     def test_rate_limit_stops_queue(self):

@@ -3,6 +3,7 @@
 import asyncio
 
 from .browser import check_access
+from .events import report
 from .model import TABS, parse_link, target_url
 
 # Re-evaluate the tab on every pass because React can replace its grid nodes.
@@ -138,6 +139,7 @@ async def collect(
                         break
             if fresh:
                 history.add(source, title, fresh)
+                report("found", fresh)
                 print(f"{source.kind}: {len(seen)} unique (+{len(fresh)})", flush=True)
             if limit and len(seen) >= limit:
                 return list(seen.items()), "limit"
