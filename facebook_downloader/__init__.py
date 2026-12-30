@@ -1,1 +1,1 @@
-"""Facebook Downloader CLI."""
+"""Facebook Downloader CLI and desktop GUI."""

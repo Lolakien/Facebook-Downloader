@@ -23,6 +23,22 @@ class StorageRules(unittest.TestCase):
         self.h = History(self.root)
         self.addCleanup(self.h.close)
 
+    def test_completed_path_checks_file_with_one_lookup(self):
+        h, source, item = self.h, self.profile, self.item
+        self.assertIsNone(h.completed_path(source, item))
+        h.add(source, "Demo", [item])
+        path = h.destination(source) / "Demo-1x1-515.jpg"
+        path.write_bytes(b"image")
+        h.finish(source, item, path)
+        queries = []
+        h.db.set_trace_callback(queries.append)
+        self.assertEqual(h.completed_path(source, item), path)
+        self.assertEqual(len([q for q in queries if "SELECT" in q.upper()]), 1)
+        path.write_bytes(b"x")
+        self.assertIsNone(h.completed_path(source, item))
+        path.unlink()
+        self.assertIsNone(h.completed_path(source, item))
+
     def test_pending_order_limit_and_size(self):
         items = [Media("photo", str(i)) for i in (4, 3, 2, 1)]
         with self.assertRaisesRegex(ValueError, "No saved scan"):

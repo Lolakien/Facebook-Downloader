@@ -11,7 +11,7 @@ from playwright.async_api import Error as BrowserError
 from .browser import StopRun, login, session
 from .cli import export_scan
 from .events import observer, report
-from .history import FOLDERS, History
+from .history import History, profile_folder
 from .inputs import load_targets
 from .media import check_dependencies
 from .model import TABS, Media
@@ -36,7 +36,7 @@ class Job:
 
     @property
     def folder(self):
-        return Path(f"Profile_{self.source.id}") / FOLDERS[TABS[self.source.kind]]
+        return profile_folder(self.source)
 
 
 async def execute(context, job):
@@ -67,14 +67,11 @@ async def execute(context, job):
         for i, (item, name) in enumerate(records):
             if i % 100 == 0:
                 await asyncio.sleep(0)
-            if job.mode != RESUME and history.done(source, item):
-                row = history.db.execute(
-                    "SELECT filename FROM media WHERE kind=? AND id=?",
-                    (item.kind, item.id),
-                ).fetchone()
-                report("item", item, "Skipped", history.output / row[0])
-            else:
+            path = None if job.mode == RESUME else history.completed_path(source, item)
+            if path is None:
                 pending.append((item, name))
+            else:
+                report("item", item, "Skipped", path)
         errors = await download(context, history, pending, source=source)
         return (
             "Finished with errors"
