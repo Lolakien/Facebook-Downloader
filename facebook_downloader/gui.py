@@ -151,6 +151,7 @@ class Window(QWidget):
         h = row(inputs)
         self.modes = group(h, [SCAN, BOTH, RESUME], BOTH, lambda _: self.validate())
         h.addStretch()
+        self.pause_button = button(h, "Pause", self.toggle_pause)
         self.stop_button = button(h, "Stop", self.stop)
         self.start = button(h, "Start", self.start_job)
         self.start.setObjectName("start")
@@ -289,6 +290,8 @@ class Window(QWidget):
             self.busy and bool(self.worker) and not self.worker.ending
             and not self.worker.blocked and not self.worker.cancelled.is_set()
         )
+        self.pause_button.setEnabled(self.online and self.stop_button.isEnabled())
+        self.pause_button.setText("Continue" if self.worker and self.worker.paused.is_set() else "Pause")
         self.login.setEnabled(not (self.worker and self.worker.ending))
         self.open.setEnabled(bool(job))
         self.login.setText("Log out" if self.worker else "Log in")
@@ -338,6 +341,16 @@ class Window(QWidget):
             self.validate()
         else:
             self.connect_browser(self.job)
+
+    def toggle_pause(self):
+        if self.worker and self.busy and self.online:
+            if self.worker.paused.is_set():
+                self.worker.paused.clear()
+                self.status.setText(self.phase)
+            else:
+                self.worker.paused.set()
+                self.status.setText("Pausing after the current step…")
+            self.validate()
 
     def stop(self):
         if self.worker and self.busy:
@@ -391,6 +404,10 @@ class Window(QWidget):
                 self.model.update(item, "Stopped")
         self.busy = False
         self.table.timer.start()
+        if self.phase == "Downloading":
+            remaining = len(self.model.rows) - sum(self.counts[k] for k in ("Completed", "Skipped", "Failed"))
+            if remaining:
+                status += f" · Unprocessed {remaining}"
         self.status.setText(status)
         self.speeds.clear()
         self.status.setToolTip(status)
@@ -405,6 +422,8 @@ class Window(QWidget):
             self.online = True
             self.status.setText("Ready")
             self.validate()
+        elif key == "paused":
+            self.status.setText("Paused" if args[0] else self.phase)
         elif key == "phase":
             self.phase = args[0]
             self.status.setText(self.phase)

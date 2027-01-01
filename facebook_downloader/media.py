@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -14,9 +15,14 @@ from PIL import Image
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
-from .browser import StopRun, check_access
+from .browser import MissingDependency, StopRun, check_access, guard, watch_access
 from .events import report
 from .model import ROOT, clean_name, parse_link
+from .verify import verify_video
+
+
+class ReelDenied(ValueError):
+    """A 403 can be item-specific, but repeated denials must stop the job."""
 
 
 class TemporaryFailure(ValueError):
@@ -90,7 +96,26 @@ def video_quality(path):
     side = min(stream["width"], stream["height"])
     if side <= 0 or float(info["format"]["duration"]) <= 0:
         raise ValueError("Invalid video")
+    verify_video(path)
     return f"{side}p"
+
+
+def place(path, dest):
+    """Exclusive creation even when another process wins the race."""
+    try:
+        os.link(path, dest)
+    except FileExistsError:
+        raise
+    except OSError:
+        out = dest.open("xb")
+        identity = os.fstat(out.fileno())
+        try:
+            with out, path.open("rb") as src:
+                shutil.copyfileobj(src, out, 1024 * 1024)
+        except BaseException:
+            if dest.exists() and os.path.samestat(identity, dest.lstat()):
+                dest.unlink()
+            raise
 
 
 def publish(path, output, name, quality, item):
@@ -98,7 +123,7 @@ def publish(path, output, name, quality, item):
     # Preserve user files, including files restored from a different history.
     if dest.exists() or dest.is_symlink():
         raise FileExistsError("Destination already exists")
-    path.replace(dest)
+    place(path, dest)
     return dest
 
 
@@ -163,17 +188,15 @@ def reel(item, name, output, cookies, stop):
         except DownloadError as exc:
             msg = str(exc).lower()
             if re.search(r"\b429\b|checkpoint|rate limit|too many requests", msg):
-                raise StopRun(
-                    "Facebook limited access. Stop and retry later."
-                ) from None
+                raise StopRun("Facebook limited access. Stop and retry later.") from None
             if "login" in msg or "log in" in msg or "sign in" in msg:
-                raise StopRun(
-                    "Reel requires login. Check access before resuming."
-                ) from None
+                raise StopRun("Reel requires login. Check access before resuming.") from None
             if re.search(r"\b401\b|verification required|confirm your identity", msg):
                 raise StopRun("Facebook verification required.") from None
-            if re.search(r"\b40[34]\b", msg):
-                raise ValueError("Reel HTTP 403/404") from None
+            if re.search(r"\b403\b", msg):
+                raise ReelDenied("Reel HTTP 403") from None
+            if re.search(r"\b404\b", msg):
+                raise ValueError("Reel HTTP 404") from None
             if re.search(
                 r"\b(408|500|502|503|504)\b|timed? ?out|connection reset|temporarily unavailable|incomplete read",
                 msg,
@@ -203,17 +226,26 @@ def reel(item, name, output, cookies, stop):
 
 
 VIEWER = r"""() => {
- const modal = document.querySelector('[role="dialog"]');
+ const dialogs = [...document.querySelectorAll('[role="dialog"]')].filter(
+    n => n.getClientRects().length && !n.closest('[hidden],[aria-hidden="true"]'));
+ if (dialogs.length > 1) return [];
+ const modal = dialogs[0];
  const root = modal || document.querySelector('[role="main"],main') || document.body;
  const candidates = Array.from(root.querySelectorAll('img')).filter(img => {
     const r=img.getBoundingClientRect();
-    return img.complete && img.naturalWidth && img.naturalHeight &&
+    return !img.closest('[hidden],[aria-hidden="true"]') &&
         Math.max(r.width,r.height)>=180 && r.width>0 && r.height>0 &&
         r.right>0 && r.left<innerWidth && r.bottom>0 && r.top<innerHeight &&
         !img.closest('a[href], [role="navigation"], [role="complementary"]');
- }).sort((a,b)=>b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight);
+ });
  if (!candidates.length) return null;
- const img=candidates[0];
+ const id = new URL(location.href).searchParams.get('fbid');
+ const linked = candidates.filter(i => i.closest('[data-fbid]')?.dataset.fbid === id);
+ const pool = linked.length ? linked : candidates;
+ if (pool.length !== 1) return [];
+ const img = pool[0];
+ if (img.closest('[data-fbid]') && !linked.length) return [];
+ if (!img.complete || !img.naturalWidth || !img.naturalHeight) return null;
  const choices=[{url:img.currentSrc||img.src,width:img.naturalWidth}];
  for (const part of img.srcset.split(',')) {
     const [url,w]=part.trim().split(/\s+/);
@@ -256,7 +288,9 @@ def save_image(body, name, item, output):
 
 
 async def photo(context, item, name, output):
+    guard(context)
     page = await context.new_page()
+    watch_access(page)
     try:
         response = await page.goto(item.url, wait_until="domcontentloaded")
         if response and response.status in (408, 500, 502, 503, 504):
@@ -264,7 +298,8 @@ async def photo(context, item, name, output):
         await check_access(page, response)
         for _ in range(40):
             choices = await page.evaluate(VIEWER)
-            if choices:
+            guard(page.context)
+            if choices is not None:
                 break
             await asyncio.sleep(0.4)
         await check_access(page)
@@ -272,6 +307,7 @@ async def photo(context, item, name, output):
             raise TemporaryFailure("Cannot confirm photo viewer and ID")
         temporary = False
         for choice in choices:
+            guard(page.context)
             url = choice["url"]
             if not image_host(url):
                 continue
@@ -282,14 +318,10 @@ async def photo(context, item, name, output):
                 if res.status == 429:
                     raise StopRun("Image server rate limit. Retry later.")
                 if res.status in (401, 403):
-                    raise StopRun(
-                        "Image access denied. Check permissions before resuming."
-                    )
+                    raise StopRun("Image access denied. Check permissions before resuming.")
                 if res.status in (408, 500, 502, 503, 504):
                     temporary = True
-                if res.ok and res.headers.get("content-type", "").lower().startswith(
-                    "image/"
-                ):
+                if res.ok and res.headers.get("content-type", "").lower().startswith("image/"):
                     body = await res.body()
                     break
             finally:
@@ -308,6 +340,6 @@ async def photo(context, item, name, output):
 def check_dependencies():
     for tool in ("ffmpeg", "ffprobe"):
         if not shutil.which(tool):
-            raise StopRun(
+            raise MissingDependency(
                 f"{tool} is required for Reels. Install FFmpeg and reopen the terminal."
             )

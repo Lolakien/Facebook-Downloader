@@ -2,9 +2,32 @@
 
 Ứng dụng Windows để lưu Reels và Photos mà bạn có quyền tải và thu thập tự động. GUI nhận một URL tab mỗi lượt. CLI nhận nhiều tab từ dòng lệnh hoặc file UTF-8. Cả hai tải tuần tự và dùng chung lịch sử nếu chọn cùng thư mục gốc và cùng định danh profile.
 
-**Chọn chế độ khi chạy lại**
+## Bản 1.1.0 · `fix/download-integrity`
 
-- **Scan & Download** quét lại tab để tìm cả nội dung mới. File đã hoàn tất và còn đúng kích thước sẽ được bỏ qua.
+- **Pause / Continue** tạm dừng và tiếp tục ở ranh giới bước quét, kiểm tra lịch sử hoặc file. **Stop** hủy công việc, giữ Chromium. Lượt tải hoặc xác minh đang chạy có thể cần kết thúc trước. **Log out** và thoát ứng dụng đóng phiên cục bộ.
+- Khi gặp HTTP 429, yêu cầu xác minh hoặc ba lần tải Reel liên tiếp bị 403, chương trình dừng. Xem Chromium để kiểm tra tài khoản. Thiếu FFmpeg chỉ ảnh hưởng job cần video, có thể chuyển sang Photos hoặc Scan Only trên GUI.
+- Chuyển hướng không xác minh được danh tính hoặc tab sẽ dừng quét nguồn đó. Nếu có nhiều ảnh không phân biệt được, app không chọn theo diện tích hiển thị. Kiểm tra URL và giao diện trang khi gặp lỗi xác nhận.
+- Lịch sử cũ được bổ sung cột SHA-256 khi mở. File cũ chưa có mã đối chiếu vẫn được kiểm tra bằng dung lượng. File mới có mã SHA-256 và được đọc lại khi kiểm tra, có thể mất thời gian với thư viện lớn.
+- File hỏng thuộc lịch sử được giữ trong `.backup-*` nếu phải thay thế tại cùng đường dẫn. File ngoài quản lý được giữ nguyên. Nếu lượt trước bị ngắt sau khi xuất file, Resume đối chiếu đường dẫn và SHA-256 với nhật ký ghi dở trước khi tải lại. Không xóa file, bản sao hoặc SQLite nếu gặp xung đột.
+- CLI tách **ScanErrors** khỏi lỗi tải. Scan Only chỉ báo số ID phát hiện và lỗi quét. Một lượt tải thành công chỉ xác nhận danh sách đã chọn. `idle`, `grid-end` hoặc `stalled` không chứng minh đã lấy đủ mọi nội dung.
+
+### Kiểm tra video tùy chọn
+
+Nếu muốn giải mã toàn bộ video mới trước khi lưu, cài FFmpeg và chạy lệnh dưới trong PowerShell trước khi mở app. Có thể tốn thêm CPU và thời gian. Video không có tiếng vẫn hợp lệ. Chế độ này kiểm tra khả năng giải mã file đã nhận, không xác nhận được nguồn gốc hay âm thanh có bị thiếu từ phía máy chủ.
+
+```powershell
+$env:DOWNLOADER_VERIFY_VIDEO = "1"
+```
+
+Để trở về mặc định, mở cửa sổ PowerShell mới hoặc chạy `Remove-Item Env:DOWNLOADER_VERIFY_VIDEO`. Kiểm tra có giới hạn 10 phút mỗi file.
+
+### Cách đọc thống kê
+
+Mỗi ID trong lượt tải thuộc một nhóm khi kết thúc. **Selected = Saved + Skipped + Errors + Deferred + Unprocessed**. Files là số file thuộc các mục lưu thành công. Nhật ký JSON trong `local/runs` có thể chứa tên profile và mã nội dung. Không chia sẻ nguyên thư mục này. Giữ riêng `history.sqlite3`, bản dự phòng và media. Chạy từ thư mục dự án để các đường dẫn tương đối nhất quán.
+
+## Chọn chế độ khi chạy lại
+
+- **Scan & Download** quét lại tab để tìm cả nội dung mới. File còn khớp lịch sử sẽ được bỏ qua.
 - **Resume** chỉ xử lý các mục còn thiếu trong lịch sử. Nếu dừng giữa lúc quét, hãy chọn **Scan & Download** để tìm tiếp.
 - **Scan Only** xuất danh sách URL để đối chiếu. File này chứa URL từng media, không dùng làm danh sách tab đầu vào.
 
@@ -13,7 +36,7 @@
 Yêu cầu Python 3.11 trở lên. Chạy trong thư mục chứa các dự án.
 
 ```powershell
-git clone https://github.com/Lolakien/Facebook-Downloader.git
+git clone --branch fix/download-integrity https://github.com/Lolakien/Facebook-Downloader.git
 Set-Location Facebook-Downloader
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[gui]"
@@ -23,7 +46,7 @@ Get-Command ffmpeg, ffprobe
 
 Nếu chỉ dùng CLI, thay `".[gui]"` bằng `.` trong lệnh cài gói. Nếu thiếu FFmpeg, cài bằng `winget install --id Gyan.FFmpeg -e`, sau đó mở lại PowerShell trong thư mục dự án và kiểm tra lại hai lệnh. Chỉ tải ảnh hoặc quét URL thì không cần FFmpeg.
 
-Để cập nhật bản đã clone, chạy `git pull --ff-only origin main` trên nhánh `main`, sau đó chạy lại hai lệnh cài gói và Chromium.
+Để cập nhật bản đã clone, chạy `git fetch origin`, `git switch fix/download-integrity` rồi `git pull --ff-only origin fix/download-integrity`, sau đó chạy lại hai lệnh cài gói và Chromium.
 
 ## GUI cho Windows
 
@@ -87,7 +110,7 @@ Mỗi thư mục dưới đây có một file `history.sqlite3` riêng. File TXT
 | Profile Reels | `downloads/Profile_<ID hoặc username>/Reels/` |
 | Profile Photos | `downloads/Profile_<ID hoặc username>/Photos/` |
 
-Lịch sử mỗi tab lưu ID, URL, tên, đường dẫn tương đối, chất lượng, kích thước, thời điểm tải UTC và trạng thái. Cùng ID ở hai profile được tải độc lập. Trong cùng tab, chương trình bỏ qua file đã hoàn thành nếu file còn tồn tại và đúng kích thước. Khi tải thành công, `Selected = Saved + Skipped`.
+Lịch sử mỗi tab lưu ID, URL, tên, đường dẫn tương đối, chất lượng, kích thước, thời điểm tải UTC và trạng thái. Cùng ID ở hai profile được tải độc lập. Trong cùng tab, chương trình bỏ qua file đã hoàn thành nếu file còn tồn tại, đúng kích thước và khớp SHA-256 khi đã có mã. Khi tải thành công, `Selected = Saved + Skipped`.
 
 Các thư mục Single cũ, `downloads/history.sqlite3` và `global_index.sqlite3` được giữ nguyên và không còn được sử dụng. Nếu media chỉ có ở Single, lượt tải từ profile sẽ lưu một bản riêng. Giữ nguyên các file `history.sqlite3` trong từng thư mục Profile. Không cần chuyển đổi lại.
 
@@ -141,7 +164,7 @@ Mỗi dòng bên dưới là một lệnh độc lập. Chọn lệnh phù hợp
 
 - Mỗi nguồn được quét rồi xử lý theo thứ tự nhập. GUI và CLI tải từng Reel hoặc từng ảnh một. Limit = All vẫn xử lý toàn bộ danh sách. Ảnh được mở từng trang rồi tải trực tiếp từ CDN theo phiên bản lớn nhất tìm được trong trình xem ảnh. Có thể chỉ định tên bằng `--name "Demo"` và thư mục bằng `--output "D:\Media"`.
 - Tên file có dạng `Demo-1080p-123.mp4` hoặc `Demo-2048x1365-456.jpg`. Video lấy cạnh ngắn từ ffprobe. Ảnh lấy kích thước pixel từ Pillow. Khi thiếu tên, chương trình dùng tên dự phòng. Không ghi đè file đã có cùng tên.
-- Chương trình kiểm tra sự tồn tại và kích thước file trước khi bỏ qua. Dùng Ctrl+C để dừng. `--resume` khởi động lại các mục chưa hoàn tất từ đầu file. Nếu bị ngắt lúc quét, chạy lại lệnh thường để tìm cả các mục chưa thấy.
+- Chương trình đối chiếu file với lịch sử trước khi bỏ qua. Dùng Ctrl+C để dừng. `--resume` khởi động lại các mục chưa hoàn tất từ đầu file. Nếu bị ngắt lúc quét, chạy lại lệnh thường để tìm cả các mục chưa thấy.
 - `limit` nghĩa là đã đủ số mục yêu cầu, tính cả mục đã tải. Khi dùng `--resume`, giới hạn chỉ tính các mục còn thiếu. `idle` nghĩa là đã tới cuối trang và nhiều lần không thấy ID mới. `stalled` nghĩa là trang không tiến triển. Hai trạng thái cuối đều không chứng minh đã lấy đủ. Chương trình chờ danh sách đầu trang ổn định khoảng một giây (tối đa khoảng ba giây chờ) trước khi chọn ID. Facebook vẫn có thể đổi thứ tự giữa các lần quét. Tab Photos có thể gồm ảnh được gắn thẻ và không tự duyệt từng album con.
 - Khi hết phiên hoặc gặp giới hạn truy cập, kiểm tra tài khoản trong Facebook và chỉ chạy lại khi được phép. Chương trình không tự giải xác minh. Nếu không lấy được ảnh hoặc Reel, giao diện Facebook, quyền truy cập hoặc khả năng tương thích của yt-dlp có thể là nguyên nhân.
 - Với cả Reels và Photos, trình quét giữ khoảng chờ 1 giây sau khi cuộn. Khi thấy ID mới hoặc lưới vừa hết trạng thái đang tải, trình quét chờ thêm 1 giây và kiểm tra lại trước khi cuộn tiếp. Nếu đã đạt `--limit`, trình quét trả kết quả ngay. Khoảng chờ này không thay đổi tốc độ tải file và không bảo đảm tránh được giới hạn tài khoản.

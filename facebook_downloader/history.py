@@ -1,10 +1,13 @@
 """One independent SQLite history per profile tab."""
 
+import hashlib
 import re
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import mkdtemp
 
+from .media import place
 from .model import TABS, Media, clean_name
 
 FOLDERS = {"reel": "Reels", "photo": "Photos"}
@@ -27,6 +30,11 @@ def quality_of(path, item):
     pattern = r"\d+p" if item.kind == "reel" else r"\d+x\d+"
     match = re.search(rf"-({pattern})-{re.escape(item.id)}$", path.stem)
     return match[1] if match else None
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 class History:
@@ -54,7 +62,16 @@ class History:
         self.db = sqlite3.connect(folder / "history.sqlite3")
         self.db.row_factory = sqlite3.Row
         try:
-            self.db.execute(SCHEMA)
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                self.db.execute(SCHEMA)
+                if not any(
+                    r[1] == "sha256" for r in self.db.execute("PRAGMA table_info(media)")
+                ):
+                    self.db.execute("ALTER TABLE media ADD COLUMN sha256 TEXT")
+                self.db.execute("""CREATE TABLE IF NOT EXISTS publishing(
+                    kind TEXT, id TEXT, filename TEXT, sha256 TEXT,
+                    PRIMARY KEY(kind,id))""")
         except sqlite3.Error:
             self.close()
             raise
@@ -75,14 +92,12 @@ class History:
     def _rows(self, source):
         self._use(source)
         return self.db.execute(
-            "SELECT kind,id,name,status,filename,size FROM media WHERE kind=? ORDER BY rowid",
+            "SELECT kind,id,name,status,filename,size,sha256 FROM media WHERE kind=? ORDER BY rowid",
             (TABS[source.kind],),
         )
 
     def items(self, source):
-        return [
-            (Media(row["kind"], row["id"]), row["name"]) for row in self._rows(source)
-        ]
+        return [(Media(row["kind"], row["id"]), row["name"]) for row in self._rows(source)]
 
     def _path(self, filename):
         relative = Path(filename)
@@ -103,7 +118,10 @@ class History:
         path = self._path(row["filename"])
         try:
             if path.is_file() and path.stat().st_size == row["size"] > 0:
-                return path
+                # Pre-upgrade rows have only a recorded size. Do not silently
+                # certify their present contents as the original download.
+                if not row["sha256"] or digest(path) == row["sha256"]:
+                    return path
         except FileNotFoundError:
             return None
         return None
@@ -111,7 +129,7 @@ class History:
     def completed_path(self, source, item) -> Path | None:
         self._use(source)
         row = self.db.execute(
-            "SELECT status,filename,size FROM media WHERE kind=? AND id=?",
+            "SELECT status,filename,size,sha256 FROM media WHERE kind=? AND id=?",
             (item.kind, item.id),
         ).fetchone()
         return self._valid_path(row)
@@ -120,21 +138,88 @@ class History:
         return self.completed_path(source, item) is not None
 
     def pending(self, source, limit=None):
-        pending = []
+        return [record for record in self.check_history(source, limit) if record is not None]
+
+    def check_history(self, source, limit=None):
+        """Yield once per checked file so the GUI can service Stop between hashes."""
+        remaining = limit
         found = False
         for row in self._rows(source):
             found = True
             if self._valid_path(row) is None:
-                pending.append((Media(row["kind"], row["id"]), row["name"]))
-                if len(pending) == limit:
-                    break
+                yield Media(row["kind"], row["id"]), row["name"]
+                if remaining is not None:
+                    remaining -= 1
+                    if not remaining:
+                        break
+            else:
+                yield None
         if not found:
-            raise ValueError(
-                "No saved scan for this source. Run without --resume first."
-            )
-        return pending
+            raise ValueError("No saved scan for this source. Run without --resume first.")
 
-    def finish(self, source, item, path):
+    def recover(self, source, item):
+        """Finalize a verified publication interrupted between file and DB commit."""
+        self._use(source)
+        row = self.db.execute(
+            "SELECT filename,sha256 FROM publishing WHERE kind=? AND id=?", (item.kind, item.id)
+        ).fetchone()
+        if row:
+            target = self._path(row["filename"])
+            if target.is_file() and digest(target) == row["sha256"]:
+                self.finish(source, item, target)
+                return target
+        return None
+
+    def install(self, source, item, staged):
+        self._use(source)
+        if staged.parent == self.folder:
+            # Older transfer implementations return a final path.
+            self.finish(source, item, staged)
+            return staged
+        if (
+            staged.parent.parent != self.folder
+            or staged.is_symlink()
+            or not staged.is_file()
+            or not staged.stat().st_size
+        ):
+            raise OSError("Invalid staging file")
+        target = self.folder / staged.name
+        relative = target.relative_to(self.output).as_posix()
+        self._path(relative)
+        checksum = digest(staged)
+        key = (item.kind, item.id)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT status,filename,size,sha256 FROM media WHERE kind=? AND id=?", key
+            ).fetchone()
+            if not row or self._valid_path(row) is not None:
+                raise FileExistsError("Scan entry missing or already completed")
+            if target.exists() and (relative != row["filename"] or not target.is_file()):
+                raise FileExistsError("Unmanaged destination")
+            self.db.execute(
+                "INSERT OR REPLACE INTO publishing VALUES(?,?,?,?)", (*key, relative, checksum)
+            )
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            intent = self.db.execute(
+                "SELECT filename,sha256 FROM publishing WHERE kind=? AND id=?", key
+            ).fetchone()
+            if not intent or tuple(intent) != (relative, checksum):
+                raise FileExistsError("Publication superseded")
+            self._path(relative)
+            if target.exists():
+                if relative != row["filename"] or not target.is_file() or self._valid_path(row):
+                    raise FileExistsError("Conflicting destination")
+                backup = Path(mkdtemp(prefix=".backup-", dir=self.folder)) / target.name
+                target.rename(backup)
+            place(staged, target)
+            if digest(target) != checksum:
+                raise OSError("Published file mismatch")
+            self.finish(source, item, target, checksum=checksum)
+        return target
+
+    def finish(self, source, item, path, *, checksum=None):
         self._use(source)
         relative = path.relative_to(self.output).as_posix()
         path = self._path(relative)
@@ -144,23 +229,27 @@ class History:
         with self.db:
             result = self.db.execute(
                 """UPDATE media SET filename=?,quality=?,size=?,
-                downloaded_at=?,status='Completed' WHERE kind=? AND id=?""",
+                downloaded_at=?,sha256=?,status='Completed' WHERE kind=? AND id=?""",
                 (
                     relative,
                     quality_of(path, item),
                     size,
                     datetime.now(UTC).isoformat(),
+                    checksum or digest(path),
                     item.kind,
                     item.id,
                 ),
             )
             if result.rowcount != 1:
                 raise ValueError("Missing local scan record")
+            self.db.execute(
+                "DELETE FROM publishing WHERE kind=? AND id=?", (item.kind, item.id)
+            )
 
     def failed(self, source, item):
         self._use(source)
         with self.db:
             self.db.execute(
-                "UPDATE media SET status='Failed' WHERE kind=? AND id=?",
+                "UPDATE media SET status='Failed' WHERE kind=? AND id=? AND status!='Completed'",
                 (item.kind, item.id),
             )

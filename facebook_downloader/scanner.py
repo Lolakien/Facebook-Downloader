@@ -2,8 +2,8 @@
 
 import asyncio
 
-from .browser import check_access
-from .events import report
+from .browser import check_access, guard, watch_access
+from .events import checkpoint, report
 from .model import TABS, parse_link, target_url
 
 # Re-evaluate the tab on every pass because React can replace its grid nodes.
@@ -86,6 +86,7 @@ async def initial_grid(page, kind, limit, delay):
     previous = None
     stable = 0
     for attempt in range(13):
+        await checkpoint()
         await check_access(page)
         snapshot = await page.evaluate(GRID, kind)
         ids = dict.fromkeys(
@@ -103,12 +104,12 @@ async def initial_grid(page, kind, limit, delay):
     return snapshot
 
 
-async def collect(
-    context, source, history, limit=None, name=None, *, delay=1.0, idle_limit=6
-):
+async def collect(context, source, history, limit=None, name=None, *, delay=1.0, idle_limit=6):
     if source.kind not in TABS:
         raise ValueError("Expected a profile tab")
+    guard(context)
     page = await context.new_page()
+    watch_access(page)
     seen = {}
     idle = stalled = 0
     was_busy = new_since_scroll = False
@@ -121,14 +122,22 @@ async def collect(
         title = name or snapshot["title"] or f"Profile_{source.id}"
         while True:
             current = parse_link(page.url)
-            if current and (
-                current.kind != source.kind
-                or (
-                    current.id.isdecimal() == source.id.isdecimal()
-                    and current.id != source.id
+            guard(context)
+            if current != source:
+                # A numeric profile may redirect to a handle. Require a
+                # matching canonical tab URL before accepting that alias.
+                if (
+                    not current
+                    or current.kind != source.kind
+                    or current.id.isdecimal() == source.id.isdecimal()
+                ):
+                    raise ValueError("Cannot confirm requested profile tab after redirect")
+                canonical = await page.evaluate(
+                    """() => document.querySelector('link[rel="canonical"]')?.href || ''"""
                 )
-            ):
-                raise ValueError("Cannot confirm requested profile tab after redirect")
+                if parse_link(canonical) != source or parse_link(page.url) != current:
+                    raise ValueError("Cannot confirm profile identity after redirect")
+            guard(context)
             fresh = []
             for link in snapshot["links"]:
                 item = parse_link(link)
@@ -158,8 +167,7 @@ async def collect(
                             "boundary": snapshot["boundary"],
                         },
                     )
-                    if snapshot["links"]
-                    and (new_since_scroll or snapshot["bottom"] >= 0)
+                    if snapshot["links"] and (new_since_scroll or snapshot["bottom"] >= 0)
                     else True
                 )
                 new_since_scroll = False
@@ -175,6 +183,7 @@ async def collect(
                     return list(seen.items()), "grid-end"
                 return list(seen.items()), "idle" if idle >= idle_limit else "stalled"
             await asyncio.sleep(delay)
+            await checkpoint()
             await check_access(page)
             snapshot = await page.evaluate(GRID, kind)
     finally:

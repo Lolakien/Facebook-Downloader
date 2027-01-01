@@ -1,6 +1,7 @@
 """The worker owns Chromium, the asyncio loop and all SQLite connections."""
 
 import asyncio
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from queue import SimpleQueue
@@ -8,9 +9,9 @@ from threading import Event, Thread
 
 from playwright.async_api import Error as BrowserError
 
-from .browser import StopRun, login, session
+from .browser import MissingDependency, StopRun, guard, login, session
 from .cli import export_scan
-from .events import observer, report
+from .events import checkpoint, observer, pause_request, report
 from .history import History, profile_folder
 from .inputs import load_targets
 from .media import check_dependencies
@@ -40,6 +41,7 @@ class Job:
 
 
 async def execute(context, job):
+    guard(context)
     source = job.source
     if job.mode != SCAN and TABS[source.kind] == "reel":
         check_dependencies()
@@ -47,7 +49,12 @@ async def execute(context, job):
     try:
         history.destination(source)
         if job.mode == RESUME:
-            records = history.pending(source, job.limit)
+            records = []
+            for record in history.check_history(source, job.limit):
+                await asyncio.sleep(0)
+                await checkpoint()
+                if record is not None:
+                    records.append(record)
             report("found", [m for m, _ in records])
             reason = "resume"
         else:
@@ -64,15 +71,19 @@ async def execute(context, job):
             return "URL list saved in Save Location" + note
         report("phase", "Downloading")
         pending = []
-        for i, (item, name) in enumerate(records):
-            if i % 100 == 0:
-                await asyncio.sleep(0)
+        skipped = []
+        for item, name in records:
+            await checkpoint()
+            await asyncio.sleep(0)
             path = None if job.mode == RESUME else history.completed_path(source, item)
             if path is None:
                 pending.append((item, name))
             else:
+                skipped.append(item)
                 report("item", item, "Skipped", path)
-        errors = await download(context, history, pending, source=source)
+        errors = await download(
+            context, history, pending, source=source, skipped=skipped, scan_status=reason
+        )
         return (
             "Finished with errors"
             if errors
@@ -92,6 +103,7 @@ class Worker(Thread):
         self.loop = self.task = self.commands = None
         self.ending = False
         self.cancelled = Event()
+        self.paused = Event()
         self.blocked = False
         self.active = None
         self.message = "Signed out"
@@ -166,14 +178,17 @@ class Worker(Thread):
                 result = await self.active
             except asyncio.CancelledError:
                 result = "Stopped"
+            except MissingDependency as exc:
+                result = str(exc)
             except ValueError as exc:
                 result = brief(exc)
             except StopRun:
                 raise
-            except (OSError, BrowserError) as exc:
+            except (OSError, sqlite3.Error, BrowserError) as exc:
                 result = type(exc).__name__ + " · Check browser or save location"
             finally:
                 self.active = None
+                self.paused.clear()
                 self.cancelled.clear()
             if not self.ending:
                 self.send("done", result)
@@ -185,6 +200,7 @@ class Worker(Thread):
         if self.ending:
             return
         observer.set(self.send)
+        pause_request.set(self.paused)
         async with session() as context:
             context.browser.on("disconnected", self._disconnected)
             try:
@@ -209,10 +225,6 @@ class Worker(Thread):
         except StopRun as exc:
             self.message = str(exc)
         except BrowserError:
-            self.message = (
-                "Chromium unavailable or disconnected. Check login and installation."
-            )
+            self.message = "Chromium unavailable or disconnected. Check login and installation."
         except Exception as exc:  # noqa: BLE001 - keep credentials and temporary URLs out of UI
-            self.message = (
-                f"{type(exc).__name__} · Check output folder and application setup"
-            )
+            self.message = f"{type(exc).__name__} · Check output folder and application setup"

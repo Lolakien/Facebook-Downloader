@@ -198,3 +198,32 @@ class WorkerLifetime(unittest.TestCase):
             self.assertEqual(self.wait("done"), ("Stopped",))
         self.assertFalse(self.closed.is_set())
         self.login.assert_awaited_once()
+
+    def test_missing_ffmpeg_only_fails_one_job(self):
+        self.worker.first = gui.Job(Media("reels_tab", "3"), self.root, gui.BOTH, 1)
+        with patch("facebook_downloader.media.shutil.which", return_value=None):
+            self.worker.start()
+            self.assertIn("ffmpeg", self.wait("done")[0])
+        self.assertFalse(self.worker.blocked)
+        self.assertFalse(self.closed.is_set())
+        with patch.object(gui, "execute", return_value="Photo scan") as execute:
+            self.worker.submit(self.job)
+            self.assertEqual(self.wait("done"), ("Photo scan",))
+            execute.assert_awaited_once()
+
+    def test_pause_continue_and_cancel_at_boundary(self):
+        async def execute(*args):
+            self.worker.paused.set()
+            await gui.checkpoint()
+            return "Finished"
+
+        with patch.object(gui, "execute", execute):
+            self.worker.start()
+            self.assertEqual(self.wait("paused"), (True,))
+            self.worker.paused.clear()
+            self.assertEqual(self.wait("done"), ("Finished",))
+            self.worker.submit(self.job)
+            self.assertEqual(self.wait("paused"), (True,))
+            self.worker.stop()
+            self.assertEqual(self.wait("done"), ("Stopped",))
+            self.assertFalse(self.closed.is_set())

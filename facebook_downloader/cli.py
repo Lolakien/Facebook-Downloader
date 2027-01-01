@@ -8,7 +8,7 @@ from pathlib import Path
 
 from playwright.async_api import Error as BrowserError
 
-from .browser import StopRun, login, session
+from .browser import MissingDependency, StopRun, login, session
 from .history import History
 from .inputs import load_targets
 from .media import check_dependencies
@@ -26,7 +26,7 @@ def export_scan(history, source, records):
 
 
 async def run(args, targets, history):
-    failed = 0
+    failed = scan_errors = 0
     scanned = skipped = saved = 0
     if not args.scan_only and any(TABS[t.kind] == "reel" for t in targets):
         check_dependencies()
@@ -50,7 +50,7 @@ async def run(args, targets, history):
                     context.browser is None or not context.browser.is_connected()
                 ):
                     raise StopRun("Browser disconnected.") from exc
-                failed += 1
+                scan_errors += 1
                 print(f"Scan failed ({source.kind}): {brief(exc)}")
                 continue
             scanned += len(records)
@@ -58,22 +58,21 @@ async def run(args, targets, history):
             if reason in ("idle", "stalled"):
                 print("No more new links observed. Full coverage cannot be verified.")
                 if reason == "stalled":
-                    failed += 1
+                    scan_errors += 1
             if args.scan_only:
                 export_scan(history, source, records)
                 continue
-            pending = (
-                records
-                if args.resume
-                else [
-                    (item, name)
-                    for item, name in records
-                    if not history.done(source, item)
-                ]
-            )
+            pending = []
+            skipped_items = []
+            for item, name in records:
+                if args.resume or not history.done(source, item):
+                    pending.append((item, name))
+                else:
+                    skipped_items.append(item)
             already_saved = len(records) - len(pending)
             skipped += already_saved
-            download_errors = await download(context, history, pending, source=source)
+            download_errors = await download(context, history, pending, source=source,
+                                             skipped=skipped_items, scan_status=reason)
             failed += download_errors
             saved += len(pending) - download_errors
             print(
@@ -81,8 +80,12 @@ async def run(args, targets, history):
                 f"Skipped={already_saved} DownloadErrors={download_errors}",
                 flush=True,
             )
-    print(f"Selected={scanned} Saved={saved} Skipped={skipped} Errors={failed}")
-    return 1 if failed else 0
+    if args.scan_only:
+        print(f"Discovered={scanned} ScanErrors={scan_errors}")
+    else:
+        print(f"Selected={scanned} Saved={saved} Skipped={skipped} Errors={failed} "
+              f"Files={saved} Deferred=0 Unprocessed=0 ScanErrors={scan_errors}")
+    return 1 if failed or scan_errors else 0
 
 
 def main(argv=None):
@@ -125,7 +128,7 @@ def main(argv=None):
     except (KeyboardInterrupt, EOFError):
         print("Stopped. Saved progress retained.")
         return 130
-    except StopRun as exc:
+    except (StopRun, MissingDependency) as exc:
         print(f"Stopped: {exc}")
         return 2
     except BrowserError as exc:

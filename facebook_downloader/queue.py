@@ -4,18 +4,21 @@ import asyncio
 import heapq
 import threading
 from collections import deque
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from playwright.async_api import Error as BrowserError
 from playwright.async_api import TimeoutError as BrowserTimeout
 
-from .browser import StopRun
-from .events import report
-from .media import TemporaryFailure, finish_transfer, photo, reel
+from .browser import StopRun, guard
+from .events import checkpoint, report
+from .media import ReelDenied, TemporaryFailure, finish_transfer, photo, reel
 from .model import ROOT
+from .runlog import RunLog
 
 
 def brief(exc):
-    if type(exc) in (ValueError, TemporaryFailure):
+    if type(exc) in (ValueError, TemporaryFailure, ReelDenied):
         reason = str(exc)
         if reason.startswith(
             (
@@ -40,9 +43,7 @@ RETRY_DELAYS = (2, 5, 10)
 
 
 def retryable(exc):
-    if isinstance(
-        exc, (TemporaryFailure, BrowserTimeout, TimeoutError, ConnectionError)
-    ):
+    if isinstance(exc, (TemporaryFailure, BrowserTimeout, TimeoutError, ConnectionError)):
         return True
     if isinstance(exc, BrowserError):
         return any(
@@ -59,7 +60,12 @@ def retryable(exc):
     return False
 
 
-async def download(context, history, jobs, *, source):
+async def download(context, history, jobs, *, source, skipped=(), scan_status="unknown"):
+    with RunLog(source, jobs, skipped, scan_status) as log:
+        return await _process(context, history, jobs, source, log)
+
+
+async def _process(context, history, jobs, source, log):
     pending = deque(enumerate(jobs))
     retries = []
     loop = asyncio.get_running_loop()
@@ -67,11 +73,10 @@ async def download(context, history, jobs, *, source):
         return 0
     output = history.destination(source)
     is_video = jobs[0][0].kind == "reel"
-    cookies = (
-        await context.cookies([ROOT, "https://m.facebook.com"]) if is_video else []
-    )
+    guard(context)
+    cookies = await context.cookies([ROOT, "https://m.facebook.com"]) if is_video else []
     stop = threading.Event()
-    completed = 0
+    completed = denials = 0
 
     try:
         while pending or retries:
@@ -86,21 +91,26 @@ async def download(context, history, jobs, *, source):
                 attempt = 0
             path = None
             try:
+                await checkpoint()
                 report("item", item, "Downloading")
                 print(f"Start {item.kind} {item.id}", flush=True)
-                if is_video:
-                    path = await finish_transfer(
-                        reel, item, name, output, cookies, stop, stop=stop
-                    )
-                else:
-                    path = await photo(context, item, name, output)
-                history.finish(source, item, path)
+                guard(context)
+                path = history.recover(source, item)
+                if path is None:
+                    with TemporaryDirectory(prefix=".partial-", dir=output) as temp:
+                        if is_video:
+                            staged = await finish_transfer(
+                                reel, item, name, Path(temp), cookies, stop, stop=stop
+                            )
+                        else:
+                            staged = await photo(context, item, name, Path(temp))
+                        guard(context)
+                        path = history.install(source, item, staged)
+                denials = 0
+                log.record(item, "SAVED")
                 report("item", item, "Completed", path)
                 completed += 1
-                print(
-                    f"OK {item.id} ({path.suffix[1:]}, {path.stat().st_size:,} bytes)",
-                    flush=True,
-                )
+                print(f"OK {item.id} ({path.suffix[1:]})", flush=True)
                 if asyncio.current_task().cancelling():
                     raise asyncio.CancelledError
             except StopRun:
@@ -112,6 +122,9 @@ async def download(context, history, jobs, *, source):
                     context.browser is None or not context.browser.is_connected()
                 ):
                     raise StopRun("Browser disconnected.") from exc
+                denials = denials + 1 if isinstance(exc, ReelDenied) else 0
+                if denials >= 3:
+                    raise StopRun("Repeated Reel HTTP 403. Check access.") from None
                 reason = brief(exc)
                 if path is None and retryable(exc) and attempt < len(RETRY_DELAYS):
                     report("item", item, "Retry", reason)
@@ -125,6 +138,7 @@ async def download(context, history, jobs, *, source):
                     )
                 else:
                     history.failed(source, item)
+                    log.record(item, "FAILED", reason)
                     report("item", item, "Failed", reason)
                     print(f"Failed {item.id}: {reason}", flush=True)
     finally:
