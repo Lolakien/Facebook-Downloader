@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 from queue import SimpleQueue
-from threading import Thread
+from threading import Event, Thread
 
 from playwright.async_api import Error as BrowserError
 
@@ -91,26 +91,92 @@ class Worker(Thread):
         self.first = job
         self.loop = self.task = self.commands = None
         self.ending = False
+        self.cancelled = Event()
+        self.blocked = False
+        self.active = None
         self.message = "Signed out"
 
     def send(self, key, *values):
         self.events.put((key, values))
 
+    def _schedule(self, callback, *args):
+        if self.loop is not None:
+            try:
+                self.loop.call_soon_threadsafe(callback, *args)
+            except RuntimeError:
+                pass  # Loop already closed.
+
     def submit(self, job):
-        try:
-            self.loop.call_soon_threadsafe(self.commands.put_nowait, job)
-        except RuntimeError:
-            return  # Browser already closed, the event pump will reset the UI.
+        if self.ending or self.blocked:
+            return
+        self.cancelled.clear()
+        self._schedule(self.commands.put_nowait, job)
 
     def stop(self):
+        """Cancel one task. The session and login live in the parent coroutine."""
+        if not self.ending and not self.cancelled.is_set():
+            self.cancelled.set()
+            self._schedule(self._cancel_job)
+
+    def _cancel_job(self):
+        if not self.cancelled.is_set():
+            return
+        if self.active is not None:
+            if not self.active.cancelling():
+                self.active.cancel()
+        elif self.first is not None:
+            self.first = None
+            self.cancelled.clear()
+            self.send("done", "Stopped")
+
+    def shutdown(self):
         if self.ending:
             return
         self.ending = True
-        if self.loop and self.task:
+        self._schedule(self._close)
+
+    def _close(self):
+        if self.active is not None:
+            # Let the job finish cleanup before exiting the browser context.
+            if not self.active.cancelling():
+                self.active.cancel()
+        elif self.task is not None:
+            self.task.cancel()
+
+    def _disconnected(self, *_):
+        if not self.ending:
+            self.message = "Browser disconnected."
+            self.shutdown()
+
+    async def _jobs(self, context):
+        await login(context)
+        self.send("online")
+        while not self.ending:
+            if self.first is not None:
+                job, self.first = self.first, None
+            else:
+                job = await self.commands.get()
+            if self.cancelled.is_set():
+                self.cancelled.clear()
+                self.send("done", "Stopped")
+                continue
+            self.send("phase", "Loading history" if job.mode == RESUME else "Scanning")
+            self.active = asyncio.create_task(execute(context, job))
             try:
-                self.loop.call_soon_threadsafe(self.task.cancel)
-            except RuntimeError:
-                pass
+                result = await self.active
+            except asyncio.CancelledError:
+                result = "Stopped"
+            except ValueError as exc:
+                result = brief(exc)
+            except StopRun:
+                raise
+            except (OSError, BrowserError) as exc:
+                result = type(exc).__name__ + " · Check browser or save location"
+            finally:
+                self.active = None
+                self.cancelled.clear()
+            if not self.ending:
+                self.send("done", result)
 
     async def serve(self):
         self.commands = asyncio.Queue()
@@ -120,32 +186,26 @@ class Worker(Thread):
             return
         observer.set(self.send)
         async with session() as context:
-            await login(context)
-            context.browser.on(
-                "disconnected", lambda *_: self.commands.put_nowait(None)
-            )
-            job = self.first
-            self.send("online")
-            while True:
-                if job is None:
-                    job = await self.commands.get()
-                    if job is None:
-                        raise StopRun("Browser disconnected.")
-                self.send(
-                    "phase", "Loading history" if job.mode == RESUME else "Scanning"
-                )
-                try:
-                    result = await execute(context, job)
-                except ValueError as exc:
-                    result = brief(exc)
-                self.send("done", result)
-                job = None
+            context.browser.on("disconnected", self._disconnected)
+            try:
+                if self.cancelled.is_set():
+                    self._cancel_job()
+                await self._jobs(context)
+            except Exception as exc:
+                # Stop automation on access or session errors. Only explicit logout
+                # or exit disposes the browser, so the user can inspect it.
+                if not self.ending:
+                    self.blocked = True
+                    reason = str(exc) if isinstance(exc, StopRun) else type(exc).__name__
+                    self.send("blocked", reason)
+                    await asyncio.Event().wait()
 
     def run(self):
         try:
             asyncio.run(self.serve())
         except asyncio.CancelledError:
-            self.message = "Stopped · Session closed"
+            if self.message == "Signed out":
+                self.message = "Session closed"
         except StopRun as exc:
             self.message = str(exc)
         except BrowserError:

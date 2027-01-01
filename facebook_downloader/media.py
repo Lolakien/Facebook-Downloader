@@ -102,6 +102,23 @@ def publish(path, output, name, quality, item):
     return dest
 
 
+async def finish_transfer(func, *args, stop=None):
+    """Join a file worker on cancellation before reusing its folder/session."""
+    task = asyncio.create_task(asyncio.to_thread(func, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        if stop is not None:
+            stop.set()
+        try:
+            # If publication already won the race, the queue must record it.
+            return await task
+        except StopRun:
+            raise
+        except Exception:
+            raise asyncio.CancelledError from None
+
+
 def reel(item, name, output, cookies, stop):
     from time import monotonic
 
@@ -120,7 +137,7 @@ def reel(item, name, output, cookies, stop):
                 info.get("speed") or 0,
             )
         if stop.is_set():
-            raise StopRun("Queue stopped.")
+            raise asyncio.CancelledError
 
     with TemporaryDirectory(dir=output) as temp:
         opts = {
@@ -173,11 +190,14 @@ def reel(item, name, output, cookies, stop):
         if len(files) != 1:
             raise ValueError("Missing or ambiguous video output")
         path = files[0]
+        quality = video_quality(path)
+        if stop.is_set():
+            raise asyncio.CancelledError
         return publish(
             path,
             output,
             name or data.get("uploader") or "Facebook",
-            video_quality(path),
+            quality,
             item,
         )
 
@@ -270,16 +290,19 @@ async def photo(context, item, name, output):
                 if res.ok and res.headers.get("content-type", "").lower().startswith(
                     "image/"
                 ):
-                    return await asyncio.to_thread(
-                        save_image, await res.body(), name, item, output
-                    )
+                    body = await res.body()
+                    break
             finally:
                 await res.dispose()
-        if temporary:
-            raise TemporaryFailure("No valid direct image response")
-        raise ValueError("No valid direct image response")
+        else:
+            if temporary:
+                raise TemporaryFailure("No valid direct image response")
+            raise ValueError("No valid direct image response")
     finally:
         await page.close()
+    # Finish asynchronous cleanup before publishing so cancellation cannot
+    # interrupt the transition between file publication and history.finish.
+    return await finish_transfer(save_image, body, name, item, output)
 
 
 def check_dependencies():

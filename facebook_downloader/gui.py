@@ -280,19 +280,22 @@ class Window(QWidget):
             else "Enter one profile Reels or Photos tab URL and an absolute save location."
         )
         locked = self.busy or bool(
-            self.worker and (not self.online or self.worker.ending)
+            self.worker and (not self.online or self.worker.ending or self.worker.blocked)
         )
         for w in self.controls:
             w.setEnabled(not locked)
         self.start.setEnabled(bool(job) and not locked)
         self.stop_button.setEnabled(
-            locked and bool(self.worker) and not self.worker.ending
+            self.busy and bool(self.worker) and not self.worker.ending
+            and not self.worker.blocked and not self.worker.cancelled.is_set()
         )
-        self.login.setEnabled(not locked)
+        self.login.setEnabled(not (self.worker and self.worker.ending))
         self.open.setEnabled(bool(job))
-        self.login.setText("Log out" if self.online else "Log in")
+        self.login.setText("Log out" if self.worker else "Log in")
         self.session.setText(
-            "●  Signed in"
+            "●  Check access"
+            if self.worker and self.worker.blocked
+            else "●  Signed in"
             if self.online
             else "●  Signing in…"
             if self.worker
@@ -310,7 +313,7 @@ class Window(QWidget):
 
     def toggle_login(self):
         if self.worker:
-            self.stop()
+            self.close_session()
         else:
             self.connect_browser(None)
 
@@ -337,9 +340,15 @@ class Window(QWidget):
             self.connect_browser(self.job)
 
     def stop(self):
+        if self.worker and self.busy:
+            self.status.setText("Stopping task…")
+            self.worker.stop()
+            self.validate()
+
+    def close_session(self):
         if self.worker:
             self.status.setText("Closing session…")
-            self.worker.stop()
+            self.worker.shutdown()
             self.validate()
             self.stop_button.setEnabled(False)
             self.login.setEnabled(False)
@@ -372,14 +381,14 @@ class Window(QWidget):
         message = self.worker.message
         self.worker = None
         self.online = False
-        for item, state, _, _ in self.model.rows:
-            if state in ("Downloading", "Retry"):
-                self.model.update(item, "Stopped")
         self.finish(message)
         if self.closing:
             self.close()
 
     def finish(self, status):
+        for item, state, _, _ in self.model.rows:
+            if state in ("Downloading", "Retry"):
+                self.model.update(item, "Stopped")
         self.busy = False
         self.table.timer.start()
         self.status.setText(status)
@@ -425,6 +434,9 @@ class Window(QWidget):
                 self.speeds.pop(item, None)
             self.model.update(*args)
             self.counts[state] += 1
+        elif key == "blocked":
+            self.online = False
+            self.finish(f"{args[0]} · Check Chromium. Log out before restarting.")
         elif key == "done":
             self.finish(args[0])
 
@@ -456,7 +468,7 @@ class Window(QWidget):
         if self.worker:
             event.ignore()
             self.closing = True
-            self.stop()
+            self.close_session()
             return
         self.table.shutdown()
         event.accept()

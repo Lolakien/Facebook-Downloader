@@ -165,10 +165,11 @@ class DesktopTests(unittest.TestCase):
 
     def test_stop_during_login(self):
         import asyncio
+        from unittest.mock import Mock
 
         @asynccontextmanager
         async def session():
-            yield None
+            yield Mock()
 
         async def login(ctx):
             await asyncio.sleep(60)
@@ -177,9 +178,15 @@ class DesktopTests(unittest.TestCase):
             patch.object(worker, "session", session),
             patch.object(worker, "login", login),
         ):
-            self.w.login.click()
+            self.w.url.setText(URL)
+            self.w.start.click()
             self.wait(lambda: self.w.worker.task is not None)
+            thread = self.w.worker
             self.w.stop_button.click()
+            self.wait(lambda: not self.w.busy)
+            self.assertIs(self.w.worker, thread)
+            self.assertEqual(self.w.login.text(), "Log out")
+            self.w.login.click()
             self.wait(lambda: self.w.worker is None)
             self.assertFalse(self.w.online)
 
@@ -216,8 +223,13 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(w.model.rows[0][1], "Scanned")
             blocked = True
             w.start.click()
-            self.wait(lambda: w.worker is None)
+            self.wait(lambda: not w.busy)
+            self.assertTrue(w.worker.blocked)
+            self.assertFalse(w.start.isEnabled())
+            self.assertTrue(w.login.isEnabled())
             self.assertIn("429", w.status.text())
+            w.login.click()
+            self.wait(lambda: w.worker is None)
             self.assertFalse(w.online)
 
     def test_reels_all_serial_with_responsive_ui(self):

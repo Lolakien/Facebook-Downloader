@@ -10,7 +10,7 @@ from playwright.async_api import TimeoutError as BrowserTimeout
 
 from .browser import StopRun
 from .events import report
-from .media import TemporaryFailure, photo, reel
+from .media import TemporaryFailure, finish_transfer, photo, reel
 from .model import ROOT
 
 
@@ -89,8 +89,8 @@ async def download(context, history, jobs, *, source):
                 report("item", item, "Downloading")
                 print(f"Start {item.kind} {item.id}", flush=True)
                 if is_video:
-                    path = await asyncio.to_thread(
-                        reel, item, name, output, cookies, stop
+                    path = await finish_transfer(
+                        reel, item, name, output, cookies, stop, stop=stop
                     )
                 else:
                     path = await photo(context, item, name, output)
@@ -101,9 +101,13 @@ async def download(context, history, jobs, *, source):
                     f"OK {item.id} ({path.suffix[1:]}, {path.stat().st_size:,} bytes)",
                     flush=True,
                 )
+                if asyncio.current_task().cancelling():
+                    raise asyncio.CancelledError
             except StopRun:
                 raise
             except Exception as exc:  # Isolate item failures, never log signed URLs.
+                if asyncio.current_task().cancelling():
+                    raise asyncio.CancelledError from None
                 if isinstance(exc, BrowserError) and (
                     context.browser is None or not context.browser.is_connected()
                 ):
