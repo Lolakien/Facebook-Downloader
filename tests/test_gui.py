@@ -39,6 +39,9 @@ class DesktopTests(unittest.TestCase):
         settings = QSettings(str(self.root / "test.ini"), QSettings.IniFormat)
         with (
             patch.object(gui, "QSettings", return_value=settings),
+            patch.object(
+                gui, "recovery_path", return_value=self.root / "recovery.sqlite3"
+            ),
             patch.object(gui, "wallpaper", return_value=self.root / "x"),
         ):
             self.w = gui.Window()
@@ -422,3 +425,114 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(w.model.processed, 1)
             self.assertFalse(w.online)
             self.assertNotEqual(w.status.text(), "Finished")
+
+    def test_exit_mid_transfer_and_reopen_later_resume_exact_batch(self):
+        import asyncio
+        from threading import Event
+        from unittest.mock import Mock
+
+        from PySide6.QtCore import QTimer
+
+        started = Event()
+        fetched = []
+        items = [Media("photo", str(n)) for n in (21, 22, 23)]
+
+        @asynccontextmanager
+        async def session():
+            yield Mock()
+
+        async def collect(ctx, source, history, limit, name):
+            history.add(source, "Demo", [Media("photo", "1"), *items])
+            report("found", items)
+            return [(item, "Demo") for item in items], "limit"
+
+        async def photo(ctx, item, name, output):
+            fetched.append(item.id)
+            if len(fetched) == 2:
+                started.set()
+                await asyncio.sleep(60)
+            file = output / f"Demo-30x40-{item.id}.jpg"
+            Image.new("RGB", (30, 40), "blue").save(file)
+            return file
+
+        with (
+            patch.object(worker, "session", session),
+            patch.object(worker, "login") as login,
+            patch.object(worker, "collect", side_effect=collect) as scan,
+            patch("facebook_downloader.queue.photo", photo),
+        ):
+            w = self.w
+            w.url.setText(URL)
+            w.limit.setValue(3)
+            w.start.click()
+            self.wait(started.is_set)
+            w.close()
+            self.wait(lambda: w.worker is None)
+            (saved,) = w.recovery.list_tasks()
+            self.assertEqual((saved.completed, saved.total), (1, 3))
+            with (
+                patch.object(gui, "QSettings", return_value=w.settings),
+                patch.object(gui, "wallpaper", return_value=self.root / "x"),
+                patch.object(gui, "recovery_path", return_value=w.recovery.path),
+            ):
+                self.w = gui.Window()
+            self.w.show()
+            prompts = []
+
+            def later():
+                dialog = self.app.activeModalWidget()
+                if dialog:
+                    prompts.append(dialog.details.text())
+                    dialog.reject()
+
+            QTimer.singleShot(30, later)
+            self.app.processEvents()
+            self.assertTrue(prompts)
+            self.assertIn("1 / 3", prompts[0])
+            self.assertTrue(self.w.unfinished.isVisible())
+            self.assertIsNone(self.w.worker)
+            login.assert_awaited_once()
+            QTimer.singleShot(30, lambda: self.app.activeModalWidget().resume.click())
+            self.w.unfinished.click()
+            self.wait(lambda: not self.w.busy)
+            self.assertEqual(self.w.url.text(), URL)
+            self.assertEqual(self.w.limit.value(), 3)
+            self.assertEqual(self.w.selection().root, self.root)
+            self.assertEqual(self.w.selection().mode, worker.RESUME)
+            self.assertEqual(fetched, ["21", "22", "22", "23"])
+            self.assertEqual(self.w.counts["Skipped"], 1)
+            self.assertEqual(self.w.counts["Completed"], 2)
+            self.assertEqual(self.w.recovery.list_tasks(), [])
+            self.assertFalse(self.w.unfinished.isVisible())
+            self.assertEqual(login.await_count, 2)
+            scan.assert_awaited_once()
+
+    def test_discard_confirmation_and_busy_lock(self):
+        from PySide6.QtWidgets import QMessageBox
+
+        from facebook_downloader.gui_recovery import lock_task
+
+        store = self.w.recovery
+        first = store.register(
+            worker.Job(Media("photos", "5"), self.root, worker.BOTH, 3)
+        )
+        second = store.register(
+            worker.Job(Media("reels_tab", "6"), self.root, worker.RESUME, None)
+        )
+        dialog = gui.RecoveryDialog(self.w, store.list_tasks())
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.No):
+            dialog.confirm_discard()
+        self.assertEqual(len(store.list_tasks()), 2)
+        with patch.object(QMessageBox, "question", return_value=QMessageBox.Yes):
+            lock = lock_task(second.ticket)
+            try:
+                with patch.object(QMessageBox, "warning") as warning:
+                    dialog.confirm_discard()
+                    warning.assert_called_once()
+            finally:
+                lock.unlock()
+            dialog.confirm_discard()
+            self.assertEqual(dialog.selected.job, first)
+            self.assertEqual(len(store.list_tasks()), 1)
+            dialog.confirm_discard()
+        self.assertEqual(store.list_tasks(), [])

@@ -2,7 +2,21 @@
 
 Ứng dụng Windows để lưu Reels và Photos mà bạn có quyền tải và thu thập tự động. GUI nhận một URL tab mỗi lượt. CLI nhận nhiều tab từ dòng lệnh hoặc file UTF-8. Cả hai tải tuần tự và dùng chung lịch sử nếu chọn cùng thư mục gốc và cùng định danh profile.
 
-## Bản 1.1.4 · `refactor/desktop-scan-cleanup`
+## Bản 1.2.0 · Khôi phục tác vụ trên GUI
+
+Từ phiên bản này, **Scan & Download** và **Resume** trên GUI lưu tác vụ trước khi mở Chromium. Khi bạn dừng, đóng app, mất kết nối hoặc gặp lỗi, lần mở tiếp theo sẽ hiển thị **Unfinished Downloads** nếu tác vụ còn lưu. **Scan Only** và CLI giữ cách hoạt động cũ.
+
+1. Chọn đúng profile, tab và thư mục lưu. **Resume** mở lại tác vụ đó. Đăng nhập thủ công khi Chromium yêu cầu. Nếu đang có phiên đăng nhập hợp lệ, app dùng lại phiên đó.
+2. **Later** đóng hộp thoại và giữ nguyên danh sách. Dùng nút **Unfinished** ở đầu cửa sổ để quay lại. Nếu muốn khôi phục đúng lô đã chọn, dùng nút này thay vì tạo lượt mới bằng **Start**.
+3. **Discard Task** yêu cầu xác nhận và chỉ bỏ mục khôi phục. File đã tải, file tạm và `history.sqlite3` vẫn được giữ nguyên.
+
+Sau khi quét xong, app lưu danh sách ID theo thứ tự trước khi tải file đầu tiên. Nếu chọn 3 ID và 2 file còn hợp lệ, app chỉ tải ID còn thiếu. Số đã hoàn thành trong hộp thoại là số ghi nhận lần cuối. Khi tiếp tục, app kiểm tra lại từng file với lịch sử. File đang tải dở được tải lại từ đầu. App chưa tiếp tục theo byte từ file `.part`.
+
+Nếu bị ngắt trước khi chốt danh sách ID, **Scan & Download** quét lại tab từ đầu theo Limit cũ, còn **Resume** đọc lại các mục chưa hoàn tất trong lịch sử. Thứ tự Facebook có thể thay đổi. Khi toàn bộ lô đã hoàn tất, mục khôi phục sẽ tự biến mất. Nếu ổ lưu trữ bị ngắt kết nối, hãy kết nối lại ổ trước khi Resume.
+
+App lưu thông tin tác vụ trong `recovery.sqlite3` tại thư mục dữ liệu ứng dụng cục bộ của người dùng. Dữ liệu gồm URL tab chuẩn hóa, đường dẫn lưu, chế độ, Limit, thời điểm, danh sách ID và tiến độ. App không lưu mật khẩu, cookie hay URL tải tạm vào đây. Tác vụ từ phiên bản cũ chưa có mục khôi phục. Để tải tiếp các mục cũ, chọn **Resume** trên màn hình chính với cùng URL tab và Save Location.
+
+### Bản 1.1.4 · `refactor/desktop-scan-cleanup`
 
 - Trình quét dùng lại kết quả phân tích tối đa 8.192 URL trong từng lượt quét. Mỗi lần cuộn vẫn kiểm tra lại quyền truy cập, tab và nội dung đang hiển thị.
 - Mỗi ID có một dòng và một trạng thái hiện tại. GUI chỉ cập nhật ô tiến độ khi phần trăm thay đổi. Khi dừng, các dòng đang tải hoặc chờ thử lại chuyển sang Stopped.
@@ -61,7 +75,7 @@ Mỗi ID trong lượt tải thuộc một nhóm khi kết thúc. **Selected = S
 Yêu cầu Python 3.11 trở lên. Chạy trong thư mục chứa các dự án.
 
 ```powershell
-git clone --branch refactor/desktop-scan-cleanup https://github.com/Lolakien/Facebook-Downloader.git
+git clone --branch feature/session-recovery https://github.com/Lolakien/Facebook-Downloader.git
 Set-Location Facebook-Downloader
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[gui]"
@@ -71,7 +85,7 @@ Get-Command ffmpeg, ffprobe
 
 Nếu chỉ dùng CLI, thay `".[gui]"` bằng `.` trong lệnh cài gói. Nếu thiếu FFmpeg, cài bằng `winget install --id Gyan.FFmpeg -e`, sau đó mở lại PowerShell trong thư mục dự án và kiểm tra lại hai lệnh. Chỉ tải ảnh hoặc quét URL thì không cần FFmpeg.
 
-Để cập nhật bản đã clone, chạy `git fetch origin`, `git switch refactor/desktop-scan-cleanup` rồi `git pull --ff-only origin refactor/desktop-scan-cleanup`, sau đó chạy lại hai lệnh cài gói và Chromium.
+Để cập nhật bản đã clone, chạy `git fetch origin`, `git switch feature/session-recovery` rồi `git pull --ff-only origin feature/session-recovery`, sau đó chạy lại hai lệnh cài gói và Chromium.
 
 ## GUI cho Windows
 

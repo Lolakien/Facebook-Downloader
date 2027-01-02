@@ -2,9 +2,7 @@
 
 import asyncio
 import sqlite3
-from contextlib import closing
-from dataclasses import dataclass
-from pathlib import Path
+from contextlib import closing, nullcontext
 from queue import SimpleQueue
 from threading import Event, Thread
 
@@ -12,36 +10,41 @@ from playwright.async_api import Error as BrowserError
 
 from .browser import MissingDependency, StopRun, guard, login, session
 from .events import checkpoint, observer, pause_request, report
-from .history import History, profile_folder
+from .history import History
 from .media import check_dependencies
-from .model import TABS, Media
+from .model import TABS
 from .queue import brief, download
+from .recovery import BOTH, RESUME, SCAN, Job, RecoveryError
 from .scan_report import export_scan, scan_note
 from .scanner import collect
 
-SCAN, BOTH, RESUME = "Scan Only", "Scan & Download", "Resume"
 
-
-@dataclass(frozen=True)
-class Job:
-    source: Media
-    root: Path
-    mode: str
-    limit: int | None
-
-    @property
-    def folder(self):
-        return profile_folder(self.source)
-
-
-async def execute(context, job):
+async def execute(context, job: Job):
     guard(context)
+    if job.mode not in (SCAN, BOTH, RESUME):
+        raise RecoveryError("Unknown job mode.")
     source = job.source
     if job.mode != SCAN and TABS[source.kind] == "reel":
         check_dependencies()
+    ticket = job.ticket
+    selected = ticket.selection(job) if ticket else None
     with closing(History(job.root)) as history:
-        history.destination(source)
-        if job.mode == RESUME:
+        if selected is not None:
+            # A restored limit refers to the original batch, not the next N pending IDs.
+            if not (job.root / job.folder / "history.sqlite3").is_file():
+                raise RecoveryError(
+                    "History unavailable. Reconnect the original drive and retry."
+                )
+            report("phase", "Loading history")
+            names = dict(history.items(source))
+            if any(item not in names for item in selected):
+                raise RecoveryError(
+                    "Saved IDs are missing from this tab's history. Check Save Location."
+                )
+            records = [(item, names[item]) for item in selected]
+            report("found", selected)
+            reason = "resume"
+        elif job.mode == RESUME:
             records = []
             for record in history.check_history(source, job.limit):
                 await asyncio.sleep(0)
@@ -51,34 +54,44 @@ async def execute(context, job):
             report("found", [m for m, _ in records])
             reason = "resume"
         else:
+            history.destination(source)
             records, reason = await collect(context, source, history, job.limit, None)
         note = scan_note(reason)
         if job.mode == SCAN:
             export_scan(history, source, records)
             report("phase", "Scanned")
             return "URL list saved in Save Location" + note
+        if ticket and selected is None:
+            if not records:
+                ticket.discard()
+                return "Nothing pending" + note
+            ticket.pin(records)
         report("phase", "Downloading")
         pending = []
         skipped = []
+        already_checked = job.mode == RESUME and selected is None
         for item, name in records:
             await checkpoint()
             await asyncio.sleep(0)
-            path = None if job.mode == RESUME else history.completed_path(source, item)
+            path = None if already_checked else history.completed_path(source, item)
             if path is None:
                 pending.append((item, name))
             else:
                 skipped.append(item)
                 report("item", item, "Skipped", path)
-        errors = await download(
-            context,
-            history,
-            pending,
-            source=source,
-            skipped=skipped,
-            scan_status=reason,
-        )
+        with ticket.track(skipped) if ticket else nullcontext():
+            errors = await download(
+                context,
+                history,
+                pending,
+                source=source,
+                skipped=skipped,
+                scan_status=reason,
+            )
         if errors:
             return "Finished with errors" + note
+        if ticket:
+            ticket.discard()
         if not pending:
             return "Nothing pending" + note
         return "Finished" + note
@@ -172,7 +185,7 @@ class Worker(Thread):
                 result = await self.active
             except asyncio.CancelledError:
                 result = "Stopped"
-            except MissingDependency as exc:
+            except (MissingDependency, RecoveryError) as exc:
                 result = str(exc)
             except ValueError as exc:
                 result = brief(exc)

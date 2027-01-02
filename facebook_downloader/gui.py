@@ -1,5 +1,6 @@
 """Windows desktop client for one Facebook profile tab at a time."""
 
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from .gui_debug import Watchdog
 from .gui_list import COLORS, FINAL_STATES, MediaView
+from .gui_recovery import RecoveryDialog, lock_task, recovery_path
 from .gui_style import (
     DEFAULTS,
     Appearance,
@@ -35,6 +37,8 @@ from .gui_style import (
 )
 from .gui_worker import BOTH, RESUME, SCAN, Job, Worker
 from .inputs import parse_target
+from .model import target_url
+from .recovery import RecoveryError, RecoveryStore
 
 
 def label(text, style="sub"):
@@ -88,6 +92,8 @@ class Window(QWidget):
         self.resize(1060, 825)
         self.setMinimumSize(925, 700)
         self.worker = self.image = None
+        self.recovery = RecoveryStore(recovery_path())
+        self.task_lock = None
         self.closing = self.online = self.busy = False
         self.settings = QSettings("FacebookDownloader", "Desktop")
         self.opts = {
@@ -120,6 +126,46 @@ class Window(QWidget):
         self.reset()
         self.validate()
         self.paint_wall()
+        if self.refresh_tasks():
+            QTimer.singleShot(0, self.open_recovery)
+
+    def refresh_tasks(self):
+        try:
+            tasks = self.recovery.list_tasks()
+        except (RecoveryError, ValueError, TypeError, sqlite3.Error, OSError):
+            self.status.setText(
+                "Cannot read saved tasks. Check local application data."
+            )
+            return []
+        self.unfinished.setVisible(bool(tasks))
+        self.unfinished.setText(f"Unfinished ({len(tasks)})")
+        return tasks
+
+    def open_recovery(self):
+        if self.busy or self.closing:
+            return
+        tasks = self.refresh_tasks()
+        if not tasks:
+            return
+        dialog = RecoveryDialog(self, tasks)
+        try:
+            if not dialog.exec():
+                return
+            saved = dialog.selected
+            job = saved.job
+        finally:
+            dialog.deleteLater()
+            self.refresh_tasks()
+        self.url.setText(target_url(job.source))
+        self.location.setText(str(job.root))
+        self.limit.setValue(job.limit or 0)
+        mode = RESUME if saved.total is not None else job.mode
+        for option in self.modes.buttons():
+            if option.property("value") == mode:
+                option.setChecked(True)
+        self.validate()
+        if self.start.isEnabled():
+            self.launch_job(job)
 
     def build_header(self, body):
         header = row(body)
@@ -131,6 +177,7 @@ class Window(QWidget):
         header.addStretch()
         self.session = label("●  Signed out")
         header.addWidget(self.session)
+        self.unfinished = button(header, "Unfinished", self.open_recovery)
         button(header, "Settings", self.open_settings)
         self.login = button(header, "Log in", self.toggle_login)
 
@@ -305,6 +352,7 @@ class Window(QWidget):
         )
         for w in self.controls:
             w.setEnabled(not locked)
+        self.unfinished.setEnabled(not locked)
         self.start.setEnabled(bool(job) and not locked)
         self.stop_button.setEnabled(
             self.busy
@@ -359,7 +407,23 @@ class Window(QWidget):
         self.validate()
 
     def start_job(self):
-        job = self.selection()
+        self.launch_job(self.selection())
+
+    def launch_job(self, job):
+        if self.busy or self.closing:
+            return
+        try:
+            job = self.recovery.register(job)
+            if job.ticket:
+                self.task_lock = lock_task(job.ticket)
+        except RecoveryError as exc:
+            self.status.setText(str(exc))
+            return
+        except (OSError, sqlite3.Error):
+            self.status.setText(
+                "Cannot save this task. Check local application storage."
+            )
+            return
         self.settings.setValue("root", str(job.root))
         self.reset()
         self.busy = True
@@ -427,6 +491,9 @@ class Window(QWidget):
             self.close()
 
     def finish(self, status):
+        if self.task_lock:
+            self.task_lock.unlock()
+            self.task_lock = None
         self.model.stop_active()
         self.busy = False
         if self.worker:
@@ -442,6 +509,7 @@ class Window(QWidget):
         self.validate()
         self.refresh()
         self.started = None
+        self.refresh_tasks()
 
     def receive(self, key, args):
         if not self.worker:
