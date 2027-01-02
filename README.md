@@ -2,7 +2,13 @@
 
 Ứng dụng Windows để lưu Reels và Photos mà bạn có quyền tải và thu thập tự động. GUI nhận một URL tab mỗi lượt. CLI nhận nhiều tab từ dòng lệnh hoặc file UTF-8. Cả hai tải tuần tự và dùng chung lịch sử nếu chọn cùng thư mục gốc và cùng định danh profile.
 
-## Bản 1.1.2 · `fix/download-integrity`
+## Bản 1.1.3 · `fix/download-integrity`
+
+- Khi tải Photos, ứng dụng mở `photo.php?fbid=<ID>&type=3` và kiểm tra lại ID trên thanh địa chỉ trước và sau khi tải. Bạn vẫn nhập URL tab Photos như trước.
+- Sửa lỗi `conflicting photo ID` khi dãy số trong tên file CDN khác `fbid`. Ứng dụng ưu tiên ID gắn trực tiếp với ảnh và liên kết Facebook. Tên file chỉ là dấu hiệu phụ. Nếu một ảnh phụ có ID khác, ứng dụng loại riêng ảnh đó rồi tiếp tục đối chiếu ảnh đang mở với thông tin trang.
+- Nếu gặp lỗi ở bản 1.1.2, chọn lại đúng URL tab và **Save Location**, chạy **Resume** với **Limit = 3**. Mở các ảnh đã lưu để đối chiếu trước khi tiếp tục với **Limit = All**. Giữ nguyên lịch sử và thư mục Reels.
+
+### Các chức năng từ bản 1.1.2
 
 - Sửa lỗi `Cannot confirm photo viewer and ID` khi Facebook mở ảnh ở trang riêng. Ứng dụng đối chiếu ID trên trang, liên kết ảnh và tên file CDN khi có. Nếu thiếu ID trên ảnh, ứng dụng có thể nhận diện khung xem ảnh riêng hoặc đối chiếu đường dẫn ảnh với thông tin trang dù tham số chữ ký khác nhau.
 - Ứng dụng vẫn kiểm tra lại sau khi tải. Nếu chưa xác nhận được ảnh, dòng Retry và báo cáo ghi thêm lý do trong ngoặc, chẳng hạn `page ID mismatch` (trang chuyển sang ID khác) hoặc `multiple matching photos` (có nhiều ảnh cùng khớp).

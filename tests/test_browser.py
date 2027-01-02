@@ -568,7 +568,7 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
     async def test_photo_rejects_conflicts_before_download(self):
         marker = '<img data-imgperflogname="media_viewer_image" width=300'
         cases = [
-            ("conflicting photo ID", f'{marker} src="https://pic.fbcdn.net/1_55_2_n.jpg?fbid=5">'),
+            ("conflicting photo ID", f'{marker} data-fbid="55" src="https://pic.fbcdn.net/1_5_2_n.jpg">'),
             ("multiple matching photos", f'{marker} src="https://pic.fbcdn.net/a.png">'
              f'{marker} src="https://pic.fbcdn.net/b.png">'),
             ("page ID mismatch", '<script>history.replaceState({}, "", "/photo/?fbid=6")</script>'
@@ -583,3 +583,51 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(TemporaryFailure, reason):
                     await photo(ctx, Media("photo", "5"), "demo", self.history.output)
                 ctx.request.get.assert_not_awaited()
+
+    async def test_photo_type3_viewer_ignores_unrelated_filename_numbers(self):
+        target = "https://pic.fbcdn.net/1_55_2_n.jpg"
+        self.html = f"""<main>
+        <img data-fbid="77" width=450 src="https://pic.fbcdn.net/9_5_4_n.jpg">
+        <img data-imgperflogname="media_viewer_image" width=300 src="{target}">
+        </main>"""
+        ctx = self.photo_context()
+        addresses = []
+        self.context.on("request", lambda req: addresses.append(req.url) if req.is_navigation_request() else None)
+        await photo(ctx, Media("photo", "5"), "demo", self.history.output)
+        self.assertEqual(addresses, ["https://www.facebook.com/photo.php?fbid=5&type=3"])
+        ctx.request.get.assert_awaited_once()
+        self.assertEqual(ctx.request.get.await_args.args[0], target)
+
+    async def test_photo_explicit_id_overrides_numeric_filename(self):
+        target = "https://pic.fbcdn.net/1_66_2_n.jpg"
+        self.html = f"""<main>
+        <img width=420 src="https://pic.fbcdn.net/3_5_4_n.jpg">
+        <img width=300 data-fbid="5" src="{target}">
+        </main>"""
+        ctx = self.photo_context()
+        await photo(ctx, Media("photo", "5"), "demo", self.history.output)
+        self.assertEqual(ctx.request.get.await_args.args[0], target)
+
+    async def test_photo_metadata_survives_unrelated_tagged_image(self):
+        target = "https://pic.fbcdn.net/10_66_22_n.jpg"
+        self.html = f"""<meta property="og:url" content="/photo.php?fbid=5&amp;type=3">
+        <meta property="og:image" content="{target}?preview">
+        <main><img width=300 src="{target}?full">
+        <img width=500 data-fbid="77" src="https://pic.fbcdn.net/other.jpg"></main>"""
+        ctx = self.photo_context()
+        await photo(ctx, Media("photo", "5"), "demo", self.history.output)
+        self.assertEqual(ctx.request.get.await_args.args[0], target + "?full")
+
+    async def test_photo_exact_record_matches_only_visible_source(self):
+        self.html = """<main>
+        <img width=500 src="https://pic.fbcdn.net/other.jpg">
+        <img width=300 src="https://pic.fbcdn.net/1_66_2_n.jpg?full"></main>
+        <script type="application/json">{"data":[
+          {"__typename":"Photo","id":"55","image":{"uri":"https://pic.fbcdn.net/other.jpg"}},
+          {"__typename":"User","id":"5","image":{"uri":"https://pic.fbcdn.net/other.jpg"}},
+          {"__typename":"Photo","id":"5","image":{"uri":"https://pic.fbcdn.net/1_66_2_n.jpg?thumb"}}
+        ]}</script>"""
+        ctx = self.photo_context()
+        await photo(ctx, Media("photo", "5"), "demo", self.history.output)
+        ctx.request.get.assert_awaited_once()
+        self.assertEqual(ctx.request.get.await_args.args[0], "https://pic.fbcdn.net/1_66_2_n.jpg?full")

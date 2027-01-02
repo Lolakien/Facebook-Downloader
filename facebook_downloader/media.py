@@ -245,11 +245,11 @@ VIEWER = r"""expected => {
  }
  if (photoId(location.href) !== expected) return "page ID mismatch";
 
- function cdnId(value) {
+ function filenameHint(value) {
     let url;
     try { url = new URL(value); } catch { return null; }
     if (!url.hostname.endsWith('.fbcdn.net')) return null;
-    // Facebook's numeric photo filenames can identify an asset across resized copies.
+    // A filename can corroborate an ID, but its numbers need not be Facebook photo IDs.
     return url.pathname.match(/\/\d+_(\d+)_\d+_[nos]\.(?:jpe?g|png|webp|avif)$/i)?.[1];
  }
  function sameImage(src, preview) {
@@ -260,8 +260,29 @@ VIEWER = r"""expected => {
     return a.hostname.endsWith('.fbcdn.net') && a.origin === b.origin &&
         a.pathname === b.pathname && /\.(?:jpe?g|png|webp|avif)$/i.test(a.pathname);
  }
+ // Some standalone pages identify the visible image only in a Photo object.
+ // Match an exact record and an already displayed source. Never fetch extra URLs.
+ function photoSources() {
+    const sources = new Set();
+    for (const script of document.querySelectorAll('script[type="application/json"]')) {
+        const text = script.textContent;
+        if (!text.includes(expected) || !text.includes('"Photo"')) continue;
+        try {
+            JSON.parse(text, (_, obj) => {
+                if (obj?.__typename === 'Photo' && String(obj.id) === expected) {
+                    for (const field of ['image','photo_image','viewer_image','large_image']) {
+                        const uri = obj[field]?.uri;
+                        if (typeof uri === 'string') sources.add(uri);
+                    }
+                }
+                return obj;
+            });
+        } catch { /* Ignore unrelated or incomplete JSON. */ }
+    }
+    return [...sources];
+ }
  const candidates = [];
- let conflict = false;
+ let rejected = 0;
  for (const img of root.querySelectorAll('img')) {
     const r = img.getBoundingClientRect();
     if (Math.max(r.width,r.height)<180 || !r.width || !r.height ||
@@ -272,32 +293,34 @@ VIEWER = r"""expected => {
     if (link && photoId(link.href) !== expected) continue;
     const src = img.currentSrc || img.src;
     const tag = img.closest('[data-fbid]')?.dataset.fbid;
-    const id = cdnId(src);
-    if ((tag !== undefined && tag !== expected) || (id && id !== expected)) {
-        conflict = true;
+    if (tag !== undefined && tag !== expected) {
+        rejected++;
         continue;
     }
-    candidates.push({img, src, explicit: tag === expected || !!link || id === expected});
+    candidates.push({img, src, explicit: tag === expected || !!link});
  }
+ if (!candidates.length) return rejected ? "conflicting photo ID (data-fbid)" : "no visible photo";
  const meta = key => document.querySelector('meta[property="og:'+key+'"]')?.content;
  const canonical = meta('url') || document.querySelector('link[rel="canonical"]')?.href;
  const image = meta('image');
+ const marked = candidates.filter(c => c.img.matches(
+    '[data-imgperflogname="media_viewer_image"],[data-testid="theater-image"]'));
  let pool = candidates.filter(c => c.explicit);
  if (!pool.length) {
-    if (conflict) return "conflicting photo ID";
-    if (!candidates.length) return "no visible photo";
     if (canonical && photoId(canonical) !== expected) return "metadata ID mismatch";
-    if (canonical && image) {
+    if (canonical && image)
         pool = candidates.filter(c => sameImage(c.src, image) || c.img.src === image);
-        if (!pool.length) return "metadata image mismatch";
-    } else {
-        // A dedicated viewer can be a full page without a dialog or Open Graph tags.
-        pool = candidates.filter(c => c.img.matches(
-            '[data-imgperflogname="media_viewer_image"],[data-testid="theater-image"]'));
-        if (!pool.length && modal) pool = candidates;
+    if (!pool.length && !(canonical && image) && marked.length) pool = marked;
+    if (!pool.length) {
+        const sources = photoSources();
+        pool = candidates.filter(c => sources.some(url => sameImage(c.src, url)));
+        if (!pool.length && canonical && image) return "metadata image mismatch";
+        if (!pool.length && modal && !rejected && candidates.length === 1) pool = candidates;
+        if (!pool.length) pool = candidates.filter(c => filenameHint(c.src) === expected);
         if (!pool.length) return "no photo ID or viewer marker";
     }
  }
+ if (marked.length && !pool.some(c => marked.includes(c))) return "viewer and photo disagree";
  if (pool.length !== 1) return "multiple matching photos";
  const {img, src, explicit} = pool[0];
  if (img.closest('[aria-busy="true"]') || !img.complete ||
@@ -305,8 +328,9 @@ VIEWER = r"""expected => {
  const choices = [{url:src,width:img.naturalWidth}];
  for (const part of img.srcset.split(',')) {
     const [url,w] = part.trim().split(/\s+/);
-    const id = cdnId(url);
-    if (/^\d+w$/.test(w) && (!id || id === expected)) choices.push({url,width:parseInt(w)});
+    const hint = filenameHint(url);
+    if (/^\d+w$/.test(w) && (!hint || hint === filenameHint(src) || hint === expected))
+        choices.push({url,width:parseInt(w)});
  }
  return {explicit, choices: choices.sort((a,b)=>b.width-a.width)};
 }"""
@@ -376,7 +400,7 @@ async def photo(context, item, name, output):
     page = await context.new_page()
     watch_access(page)
     try:
-        response = await page.goto(item.url, wait_until="domcontentloaded")
+        response = await page.goto(item.url + "&type=3", wait_until="domcontentloaded")
         if response and response.status in (408, 500, 502, 503, 504):
             raise TemporaryFailure(f"HTTP {response.status}")
         await check_access(page, response)
