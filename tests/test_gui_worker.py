@@ -19,6 +19,7 @@ class WorkerLifetime(unittest.TestCase):
     def setUp(self):
         self.closed = Event()
         self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch("facebook_downloader.runlog.RUNS", self.root / "runs"))
         self.context = Mock(cookies=AsyncMock(return_value=[]))
 
         @asynccontextmanager

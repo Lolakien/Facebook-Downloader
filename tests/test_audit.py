@@ -7,12 +7,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
+from PIL import Image
+from playwright.async_api import async_playwright
+
 from facebook_downloader import media, queue, scanner
 from facebook_downloader.browser import StopRun
 from facebook_downloader.history import History
 from facebook_downloader.model import Media
-from PIL import Image
-from playwright.async_api import async_playwright
 
 
 class Facebook(unittest.IsolatedAsyncioTestCase):
@@ -183,9 +184,11 @@ class Facebook(unittest.IsolatedAsyncioTestCase):
         import json
         jobs = [(Media("photo", str(i)), "demo") for i in range(3)]
         self.db.add(self.tab, "demo", [m for m, _ in jobs])
-        with patch.object(queue, "photo", side_effect=StopRun("https://private.invalid/signed")):
-            with self.assertRaises(StopRun):
-                await queue.download(Mock(), self.db, jobs, source=self.tab)
+        with (
+            patch.object(queue, "photo", side_effect=StopRun("https://private.invalid/signed")),
+            self.assertRaises(StopRun),
+        ):
+            await queue.download(Mock(), self.db, jobs, source=self.tab)
         text = next((self.output / "runs").glob("*.json")).read_text(encoding="utf-8")
         self.assertNotIn("private.invalid", text)
         run = json.loads(text)

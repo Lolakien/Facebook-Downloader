@@ -1,6 +1,7 @@
 """Per-user appearance settings. Never modify the original wallpaper."""
 
 import os
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -46,17 +47,21 @@ def read_image(path):
 
 
 def replace_image(source, target):
-    data = source.read_bytes()
     target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
-        path = Path(tmp.name)
+    path = None
     try:
-        path.write_bytes(data)
+        with (
+            source.open("rb") as src,
+            tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp,
+        ):
+            path = Path(tmp.name)
+            shutil.copyfileobj(src, tmp)
         image = read_image(path)
         os.replace(path, target)
         return image
     finally:
-        path.unlink(missing_ok=True)
+        if path is not None:
+            path.unlink(missing_ok=True)
 
 
 def background(image, opts, size):
@@ -68,13 +73,12 @@ def background(image, opts, size):
 
     box = (size.width(), size.height())
     fit = opts["fit"]
-    im = (
-        ImageOps.fit(image, box)
-        if fit == "Cover"
-        else ImageOps.contain(image, box)
-        if fit == "Contain"
-        else image.resize(box)
-    )
+    if fit == "Cover":
+        im = ImageOps.fit(image, box)
+    elif fit == "Contain":
+        im = ImageOps.contain(image, box)
+    else:
+        im = image.resize(box)
     im = ImageEnhance.Brightness(im).enhance(opts["brightness"] / 100)
     if opts["blur"]:
         im = im.filter(ImageFilter.GaussianBlur(opts["blur"]))

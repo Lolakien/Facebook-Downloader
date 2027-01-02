@@ -17,6 +17,7 @@ class BatchTests(unittest.IsolatedAsyncioTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
+        self.enterContext(patch("facebook_downloader.runlog.RUNS", self.root / "runs"))
         self.history = History(self.root)
         self.addCleanup(self.history.close)
         self.file = self.root / "profiles.txt"

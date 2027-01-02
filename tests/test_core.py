@@ -33,6 +33,7 @@ class Storage(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
+        self.enterContext(patch("facebook_downloader.runlog.RUNS", self.folder / "runs"))
         self.source = Media("reels_tab", "42")
         self.history = History(self.folder)
         self.addCleanup(self.history.close)

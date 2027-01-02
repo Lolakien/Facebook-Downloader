@@ -35,6 +35,7 @@ class DesktopTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
+        self.enterContext(patch("facebook_downloader.runlog.RUNS", self.root / "runs"))
         settings = QSettings(str(self.root / "test.ini"), QSettings.IniFormat)
         with (
             patch.object(gui, "QSettings", return_value=settings),
@@ -359,3 +360,65 @@ class DesktopTests(unittest.TestCase):
                 self.assertIn("slow", snapshot("checking", "Downloading", 3))
             finally:
                 release.set()
+
+    def test_unique_counts_after_retry_and_repeated_events(self):
+        w = self.w
+        first, second = Media("photo", "1"), Media("photo", "2")
+        w.model.add([first, first])
+        w.model.add([first, second])
+        for state in ["Downloading", "Retry", "Downloading", "Failed", "Failed"]:
+            w.model.update(first, state)
+        w.model.update(second, "Skipped", self.root / "image.png")
+        w.model.update(Media("photo", "404"), "Failed")
+        w.refresh()
+        self.assertEqual([m.text() for m in w.metrics], ["2", "0", "1", "1"])
+        self.assertEqual(w.model.processed, 2)
+        self.assertFalse(w.model.active)
+        self.assertEqual(w.bar.value(), 2)
+        w.reset()
+        self.assertFalse(w.counts)
+        self.assertEqual(w.model.processed, 0)
+
+    def test_stop_only_changes_active_rows(self):
+        w = self.w
+        items = [Media("photo", str(i)) for i in range(5)]
+        w.model.add(items)
+        for item, state in zip(
+            items[:4], ["Downloading", "Retry", "Completed", "Failed"], strict=True
+        ):
+            w.model.update(item, state)
+        w.phase = "Downloading"
+        w.finish("Stopped")
+        self.assertEqual(
+            [row.state for row in w.model.rows],
+            ["Stopped", "Stopped", "Completed", "Failed", "Pending"],
+        )
+        self.assertEqual(w.status.text(), "Stopped · Unprocessed 3")
+        self.assertFalse(w.model.active)
+
+    def test_progress_only_invalidates_progress_column(self):
+        model = self.w.model
+        item = Media("photo", "123")
+        model.add([item])
+        model.update(item, "Downloading")
+        changes = []
+        model.dataChanged.connect(
+            lambda a, b, *_: changes.append((a.column(), b.column()))
+        )
+        model.update(item, "Downloading", None, "30%")
+        model.update(item, "Downloading", None, "30%")
+        self.assertEqual(changes, [(2, 2)])
+        self.assertEqual(model.counts["Downloading"], 1)
+
+    def test_logout_drains_final_result_without_reopening_controls(self):
+        w = self.w
+        item = Media("photo", "8")
+        with patch.object(w, "worker", worker.Worker()) as thread:
+            thread.shutdown()
+            w.receive("found", ([item],))
+            w.receive("item", (item, "Completed", self.root / "item.jpg"))
+            w.receive("online", ())
+            w.receive("done", ("Finished",))
+            self.assertEqual(w.model.processed, 1)
+            self.assertFalse(w.online)
+            self.assertNotEqual(w.status.text(), "Finished")

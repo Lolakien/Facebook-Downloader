@@ -3,7 +3,8 @@
 import argparse
 import asyncio
 import sqlite3
-from datetime import datetime
+from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
 
 from playwright.async_api import Error as BrowserError
@@ -14,20 +15,32 @@ from .inputs import load_targets
 from .media import check_dependencies
 from .model import TABS
 from .queue import brief, download
+from .scan_report import COVERAGE_WARNINGS, export_scan
 from .scanner import collect
 
 
-def export_scan(history, source, records):
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    filename = f"{source.kind}-{source.id}-{stamp}.txt"
-    with (history.output / filename).open("x", encoding="utf-8") as dest:
-        dest.writelines(item.url + "\n" for item, _ in records)
-    print(f"Local URL list: {filename}")
+@dataclass
+class BatchTotals:
+    """Keep source discovery errors separate from individual item failures."""
+
+    scanned: int = 0
+    skipped: int = 0
+    saved: int = 0
+    failed: int = 0
+    scan_errors: int = 0
+
+    def summary(self, scan_only):
+        if scan_only:
+            return f"Discovered={self.scanned} ScanErrors={self.scan_errors}"
+        return (
+            f"Selected={self.scanned} Saved={self.saved} Skipped={self.skipped} "
+            f"Errors={self.failed} Files={self.saved} Deferred=0 Unprocessed=0 "
+            f"ScanErrors={self.scan_errors}"
+        )
 
 
 async def run(args, targets, history):
-    failed = scan_errors = 0
-    scanned = skipped = saved = 0
+    totals = BatchTotals()
     if not args.scan_only and any(TABS[t.kind] == "reel" for t in targets):
         check_dependencies()
     async with session() as context:
@@ -50,15 +63,15 @@ async def run(args, targets, history):
                     context.browser is None or not context.browser.is_connected()
                 ):
                     raise StopRun("Browser disconnected.") from exc
-                scan_errors += 1
+                totals.scan_errors += 1
                 print(f"Scan failed ({source.kind}): {brief(exc)}")
                 continue
-            scanned += len(records)
+            totals.scanned += len(records)
             print(f"{source.kind}: {len(records)} items ({reason})")
-            if reason in ("idle", "grid-end", "stalled"):
+            if reason in COVERAGE_WARNINGS:
                 print("No more new links observed. Full coverage cannot be verified.")
                 if reason == "stalled":
-                    scan_errors += 1
+                    totals.scan_errors += 1
             if args.scan_only:
                 export_scan(history, source, records)
                 continue
@@ -70,25 +83,27 @@ async def run(args, targets, history):
                 else:
                     skipped_items.append(item)
             already_saved = len(records) - len(pending)
-            skipped += already_saved
-            download_errors = await download(context, history, pending, source=source,
-                                             skipped=skipped_items, scan_status=reason)
-            failed += download_errors
-            saved += len(pending) - download_errors
+            totals.skipped += already_saved
+            download_errors = await download(
+                context,
+                history,
+                pending,
+                source=source,
+                skipped=skipped_items,
+                scan_status=reason,
+            )
+            totals.failed += download_errors
+            totals.saved += len(pending) - download_errors
             print(
                 f"{source.kind} {source.id}: Saved={len(pending) - download_errors} "
                 f"Skipped={already_saved} DownloadErrors={download_errors}",
                 flush=True,
             )
-    if args.scan_only:
-        print(f"Discovered={scanned} ScanErrors={scan_errors}")
-    else:
-        print(f"Selected={scanned} Saved={saved} Skipped={skipped} Errors={failed} "
-              f"Files={saved} Deferred=0 Unprocessed=0 ScanErrors={scan_errors}")
-    return 1 if failed or scan_errors else 0
+    print(totals.summary(args.scan_only))
+    return int(bool(totals.failed or totals.scan_errors))
 
 
-def main(argv=None):
+def argument_parser():
     p = argparse.ArgumentParser(
         description="Download authorized Facebook Reels and Photos with manual sign-in in a temporary Chromium session."
     )
@@ -110,6 +125,11 @@ def main(argv=None):
     )
     p.add_argument("--name", help="Override profile name in filenames")
     p.add_argument("--output", type=Path, default=Path("downloads"))
+    return p
+
+
+def main(argv=None):
+    p = argument_parser()
     args = p.parse_args(argv)
     if args.limit is not None and args.limit < 1:
         p.error("--limit must be positive")
@@ -120,11 +140,8 @@ def main(argv=None):
     except OSError as exc:
         p.error(f"Cannot read --input ({type(exc).__name__})")
     try:
-        history = History(args.output.resolve())
-        try:
+        with closing(History(args.output.resolve())) as history:
             return asyncio.run(run(args, targets, history))
-        finally:
-            history.close()
     except (KeyboardInterrupt, EOFError):
         print("Stopped. Saved progress retained.")
         return 130

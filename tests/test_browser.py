@@ -52,6 +52,7 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.history = History(Path(tmp.name))
+        self.enterContext(patch("facebook_downloader.runlog.RUNS", self.history.output / "runs"))
         self.addCleanup(self.history.close)
         pw = await async_playwright().start()
         self.addAsyncCleanup(pw.stop)
@@ -569,12 +570,12 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         marker = '<img data-imgperflogname="media_viewer_image" width=300'
         cases = [
             ("conflicting photo ID", f'{marker} data-fbid="55" src="https://pic.fbcdn.net/1_5_2_n.jpg">'),
-            ("multiple matching photos", f'{marker} src="https://pic.fbcdn.net/a.png">'
-             f'{marker} src="https://pic.fbcdn.net/b.png">'),
-            ("page ID mismatch", '<script>history.replaceState({}, "", "/photo/?fbid=6")</script>'
-             '<img data-fbid="5" width=300 src="https://pic.fbcdn.net/target.png">'),
-            ("metadata ID mismatch", '<meta property="og:url" content="/photo/?fbid=55">'
-             f'{marker} src="https://pic.fbcdn.net/target.png">'),
+            ("multiple matching photos", (f'{marker} src="https://pic.fbcdn.net/a.png">'
+             f'{marker} src="https://pic.fbcdn.net/b.png">')),
+            ("page ID mismatch", ('<script>history.replaceState({}, "", "/photo/?fbid=6")</script>'
+             '<img data-fbid="5" width=300 src="https://pic.fbcdn.net/target.png">')),
+            ("metadata ID mismatch", ('<meta property="og:url" content="/photo/?fbid=55">'
+             f'{marker} src="https://pic.fbcdn.net/target.png">')),
         ]
         for reason, html in cases:
             with self.subTest(reason=reason):

@@ -2,7 +2,6 @@
 
 import sys
 import time
-from collections import Counter
 from pathlib import Path
 from queue import Empty
 
@@ -25,7 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from .gui_debug import Watchdog
-from .gui_list import COLORS, MediaView
+from .gui_list import COLORS, FINAL_STATES, MediaView
 from .gui_style import (
     DEFAULTS,
     Appearance,
@@ -34,7 +33,8 @@ from .gui_style import (
     stylesheet,
     wallpaper,
 )
-from .gui_worker import BOTH, RESUME, SCAN, Job, Worker, parse
+from .gui_worker import BOTH, RESUME, SCAN, Job, Worker
+from .inputs import parse_target
 
 
 def label(text, style="sub"):
@@ -74,6 +74,7 @@ def group(layout, values, selected, callback):
         b = button(
             layout, name.replace("&", "&&"), lambda checked=False, n=name: callback(n)
         )
+        b.setProperty("value", name)
         b.setCheckable(True)
         b.setChecked(name == selected)
         g.addButton(b)
@@ -86,7 +87,7 @@ class Window(QWidget):
         self.setWindowTitle("Facebook Downloader")
         self.resize(1060, 825)
         self.setMinimumSize(925, 700)
-        self.worker = self.job = self.image = None
+        self.worker = self.image = None
         self.closing = self.online = self.busy = False
         self.settings = QSettings("FacebookDownloader", "Desktop")
         self.opts = {
@@ -104,6 +105,23 @@ class Window(QWidget):
         body = QVBoxLayout(self)
         body.setContentsMargins(22, 18, 22, 18)
         body.setSpacing(14)
+        self.build_header(body)
+        self.build_inputs(body)
+        self.build_metrics(body)
+        self.build_results(body)
+        self.url.textChanged.connect(self.changed)
+        self.location.textChanged.connect(self.changed)
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start(400)
+        self.pump = QTimer(self)
+        self.pump.timeout.connect(self.process_events)
+        self.watchdog = Watchdog()
+        self.reset()
+        self.validate()
+        self.paint_wall()
+
+    def build_header(self, body):
         header = row(body)
         logo = label("↓", "logo")
         logo.setFixedSize(37, 37)
@@ -113,9 +131,10 @@ class Window(QWidget):
         header.addStretch()
         self.session = label("●  Signed out")
         header.addWidget(self.session)
-        button(header, "Settings", lambda: Appearance(self).exec())
+        button(header, "Settings", self.open_settings)
         self.login = button(header, "Log in", self.toggle_login)
 
+    def build_inputs(self, body):
         inputs = panel(body)
         inputs.addWidget(label("Facebook URL"))
         h = row(inputs)
@@ -163,6 +182,8 @@ class Window(QWidget):
             paste,
             *self.modes.buttons(),
         ]
+
+    def build_metrics(self, body):
         h = row(body)
         self.metrics = []
         for title, color in (
@@ -177,6 +198,8 @@ class Window(QWidget):
             count.setStyleSheet(f"font-size:25px;font-weight:700;color:{color}")
             v.addWidget(count)
             self.metrics.append(count)
+
+    def build_results(self, body):
         area = panel(body, 1)
         h = row(area)
         self.status = label("Ready", "heading")
@@ -189,6 +212,7 @@ class Window(QWidget):
         area.addWidget(self.bar)
         self.table = MediaView()
         self.model = self.table.items
+        self.counts = self.model.counts
         h = row(area)
         self.filters = group(
             h,
@@ -203,17 +227,6 @@ class Window(QWidget):
         self.path.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.path.setWordWrap(True)
         body.addWidget(self.path)
-        self.url.textChanged.connect(self.changed)
-        self.location.textChanged.connect(self.changed)
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.refresh)
-        self.timer.start(400)
-        self.pump = QTimer(self)
-        self.pump.timeout.connect(self.process_events)
-        self.watchdog = Watchdog()
-        self.reset()
-        self.validate()
-        self.paint_wall()
 
     def resizeEvent(self, event):
         self.wall.setGeometry(self.rect())
@@ -223,6 +236,13 @@ class Window(QWidget):
     def paint_wall(self):
         self.wall.setGeometry(self.rect())
         self.wall.setPixmap(background(self.image, self.opts, self.size()))
+
+    def open_settings(self):
+        dialog = Appearance(self)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
 
     def browse(self):
         path = QFileDialog.getExistingDirectory(
@@ -239,30 +259,29 @@ class Window(QWidget):
 
     def reset(self):
         self.model.clear()
-        self.counts = Counter()
         self.speeds = {}
         self.phase = "Ready"
         self.started = None
         self.elapsed = 0
         self.status.setText("Ready")
+        self.status.setToolTip("")
         self.filters.buttons()[0].click()
         self.refresh()
 
     def changed(self):
         if not self.busy:
-            self.job = None
             self.reset()
             self.validate()
 
     def selection(self):
-        source = parse(self.url.text())
+        source = parse_target(self.url.text())
         root = Path(self.location.text().strip()).expanduser()
         if not root.is_absolute():
             raise ValueError
         return Job(
             source,
             root,
-            self.modes.checkedButton().text().replace("&&", "&"),
+            self.modes.checkedButton().property("value"),
             self.limit.value() or None,
         )
 
@@ -281,29 +300,40 @@ class Window(QWidget):
             else "Enter one profile Reels or Photos tab URL and an absolute save location."
         )
         locked = self.busy or bool(
-            self.worker and (not self.online or self.worker.ending or self.worker.blocked)
+            self.worker
+            and (not self.online or self.worker.ending or self.worker.blocked)
         )
         for w in self.controls:
             w.setEnabled(not locked)
         self.start.setEnabled(bool(job) and not locked)
         self.stop_button.setEnabled(
-            self.busy and bool(self.worker) and not self.worker.ending
-            and not self.worker.blocked and not self.worker.cancelled.is_set()
+            self.busy
+            and bool(self.worker)
+            and not self.worker.ending
+            and not self.worker.blocked
+            and not self.worker.cancelled.is_set()
         )
         self.pause_button.setEnabled(self.online and self.stop_button.isEnabled())
-        self.pause_button.setText("Continue" if self.worker and self.worker.paused.is_set() else "Pause")
+        self.pause_button.setText(
+            "Continue" if self.worker and self.worker.paused.is_set() else "Pause"
+        )
         self.login.setEnabled(not (self.worker and self.worker.ending))
         self.open.setEnabled(bool(job))
+        self.update_session_label()
+
+    def update_session_label(self):
         self.login.setText("Log out" if self.worker else "Log in")
-        self.session.setText(
-            "●  Check access"
-            if self.worker and self.worker.blocked
-            else "●  Signed in"
-            if self.online
-            else "●  Signing in…"
-            if self.worker
-            else "●  Signed out"
-        )
+        if not self.worker:
+            session = "Signed out"
+        elif self.worker.ending:
+            session = "Signing out…"
+        elif self.worker.blocked:
+            session = "Check access"
+        elif self.online:
+            session = "Signed in"
+        else:
+            session = "Signing in…"
+        self.session.setText(f"●  {session}")
         self.session.setStyleSheet("color:#50dfad" if self.online else "color:#a9b8d1")
 
     def open_folder(self):
@@ -329,18 +359,18 @@ class Window(QWidget):
         self.validate()
 
     def start_job(self):
-        self.job = self.selection()
-        self.settings.setValue("root", str(self.job.root))
+        job = self.selection()
+        self.settings.setValue("root", str(job.root))
         self.reset()
         self.busy = True
         # Defer new local FFmpeg previews while the engine is busy.
         self.table.timer.stop()
         self.started = time.monotonic()
         if self.online:
-            self.worker.submit(self.job)
+            self.worker.submit(job)
             self.validate()
         else:
-            self.connect_browser(self.job)
+            self.connect_browser(job)
 
     def toggle_pause(self):
         if self.worker and self.busy and self.online:
@@ -363,9 +393,6 @@ class Window(QWidget):
             self.status.setText("Closing session…")
             self.worker.shutdown()
             self.validate()
-            self.stop_button.setEnabled(False)
-            self.login.setEnabled(False)
-            self.start.setEnabled(False)
 
     def process_events(self):
         # No Qt calls from yt-dlp threads. Leave time for paint/input even
@@ -373,9 +400,10 @@ class Window(QWidget):
         worker = self.worker
         if worker is None:
             return
-        self.watchdog.beat(
-            self.phase if self.busy else "Idle", self.counts["Completed"]
-        )
+        phase = self.phase if self.busy else "Idle"
+        if worker.paused.is_set():
+            phase = "Paused"
+        self.watchdog.beat(phase, self.counts["Completed"])
         deadline = time.monotonic() + 0.008
         for _ in range(100):
             try:
@@ -399,13 +427,13 @@ class Window(QWidget):
             self.close()
 
     def finish(self, status):
-        for item, state, _, _ in self.model.rows:
-            if state in ("Downloading", "Retry"):
-                self.model.update(item, "Stopped")
+        self.model.stop_active()
         self.busy = False
+        if self.worker:
+            self.worker.paused.clear()
         self.table.timer.start()
         if self.phase == "Downloading":
-            remaining = len(self.model.rows) - sum(self.counts[k] for k in ("Completed", "Skipped", "Failed"))
+            remaining = len(self.model.rows) - self.model.processed
             if remaining:
                 status += f" · Unprocessed {remaining}"
         self.status.setText(status)
@@ -416,7 +444,10 @@ class Window(QWidget):
         self.started = None
 
     def receive(self, key, args):
-        if not self.worker or self.worker.ending:
+        if not self.worker:
+            return
+        # Drain final results already queued when the session closes.
+        if self.worker.ending and key not in ("item", "found"):
             return
         if key == "online":
             self.online = True
@@ -428,9 +459,7 @@ class Window(QWidget):
             self.phase = args[0]
             self.status.setText(self.phase)
             if self.phase == "Scanned":
-                for r in self.model.rows:
-                    r[1] = "Scanned"
-                self.model.layoutChanged.emit()
+                self.model.mark_scanned()
         elif key == "found":
             self.model.add(args[0])
         elif key == "transfer":
@@ -447,12 +476,13 @@ class Window(QWidget):
                 )
         elif key == "item":
             item, state, *_ = args
+            if item not in self.model.positions:
+                return
             if state == "Downloading":
                 self.speeds[item] = 0
             else:
                 self.speeds.pop(item, None)
             self.model.update(*args)
-            self.counts[state] += 1
         elif key == "blocked":
             self.online = False
             self.finish(f"{args[0]} · Check Chromium. Log out before restarting.")
@@ -461,7 +491,7 @@ class Window(QWidget):
 
     def refresh(self):
         total = len(self.model.rows)
-        nums = [self.counts[k] for k in ("Completed", "Skipped", "Failed")]
+        nums = [self.counts[k] for k in FINAL_STATES]
         for w, n in zip(self.metrics, [total, *nums], strict=True):
             w.setText(f"{n:,}")
         n = total if self.phase == "Scanned" else sum(nums)

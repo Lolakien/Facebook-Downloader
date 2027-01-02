@@ -2,7 +2,14 @@
 
 Ứng dụng Windows để lưu Reels và Photos mà bạn có quyền tải và thu thập tự động. GUI nhận một URL tab mỗi lượt. CLI nhận nhiều tab từ dòng lệnh hoặc file UTF-8. Cả hai tải tuần tự và dùng chung lịch sử nếu chọn cùng thư mục gốc và cùng định danh profile.
 
-## Bản 1.1.3 · `fix/download-integrity`
+## Bản 1.1.4 · `refactor/desktop-scan-cleanup`
+
+- Trình quét dùng lại kết quả phân tích tối đa 8.192 URL trong từng lượt quét. Mỗi lần cuộn vẫn kiểm tra lại quyền truy cập, tab và nội dung đang hiển thị.
+- Mỗi ID có một dòng và một trạng thái hiện tại. GUI chỉ cập nhật ô tiến độ khi phần trăm thay đổi. Khi dừng, các dòng đang tải hoặc chờ thử lại chuyển sang Stopped.
+- GUI và CLI dùng chung quy tắc kiểm tra URL. Nhập một URL tab cho mỗi đối số hoặc mỗi dòng trong file. CLI báo vị trí nếu một dòng chứa nhiều URL.
+- Giữ nguyên cơ chế tải Reel và Photo của bản 1.1.3, cấu trúc thư mục, lịch sử SQLite và quy tắc Resume. Khi cập nhật, chọn lại đúng Save Location và URL tab cũ. Không cần di chuyển hoặc xóa dữ liệu.
+
+### Bản 1.1.3 · `fix/download-integrity`
 
 - Khi tải Photos, ứng dụng mở `photo.php?fbid=<ID>&type=3` và kiểm tra lại ID trên thanh địa chỉ trước và sau khi tải. Bạn vẫn nhập URL tab Photos như trước.
 - Sửa lỗi `conflicting photo ID` khi dãy số trong tên file CDN khác `fbid`. Ứng dụng ưu tiên ID gắn trực tiếp với ảnh và liên kết Facebook. Tên file chỉ là dấu hiệu phụ. Nếu một ảnh phụ có ID khác, ứng dụng loại riêng ảnh đó rồi tiếp tục đối chiếu ảnh đang mở với thông tin trang.
@@ -54,7 +61,7 @@ Mỗi ID trong lượt tải thuộc một nhóm khi kết thúc. **Selected = S
 Yêu cầu Python 3.11 trở lên. Chạy trong thư mục chứa các dự án.
 
 ```powershell
-git clone --branch fix/download-integrity https://github.com/Lolakien/Facebook-Downloader.git
+git clone --branch refactor/desktop-scan-cleanup https://github.com/Lolakien/Facebook-Downloader.git
 Set-Location Facebook-Downloader
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[gui]"
@@ -64,7 +71,7 @@ Get-Command ffmpeg, ffprobe
 
 Nếu chỉ dùng CLI, thay `".[gui]"` bằng `.` trong lệnh cài gói. Nếu thiếu FFmpeg, cài bằng `winget install --id Gyan.FFmpeg -e`, sau đó mở lại PowerShell trong thư mục dự án và kiểm tra lại hai lệnh. Chỉ tải ảnh hoặc quét URL thì không cần FFmpeg.
 
-Để cập nhật bản đã clone, chạy `git fetch origin`, `git switch fix/download-integrity` rồi `git pull --ff-only origin fix/download-integrity`, sau đó chạy lại hai lệnh cài gói và Chromium.
+Để cập nhật bản đã clone, chạy `git fetch origin`, `git switch refactor/desktop-scan-cleanup` rồi `git pull --ff-only origin refactor/desktop-scan-cleanup`, sau đó chạy lại hai lệnh cài gói và Chromium.
 
 ## GUI cho Windows
 
@@ -138,7 +145,7 @@ Danh sách TXT do `--scan-only` xuất ra chứa URL từng media để đối c
 
 ### Kiểm thử offline
 
-Sau khi cài gói GUI, Chromium và FFmpeg, chạy các lệnh sau. Bộ test dùng dữ liệu mô phỏng và file cục bộ. Kiểm tra cả số test bị bỏ qua nếu thiếu thư viện.
+Sau khi cài gói GUI, Chromium và FFmpeg, chạy các lệnh sau. Bộ test dùng dữ liệu mô phỏng và ghi báo cáo JSON vào thư mục tạm riêng của từng bài kiểm thử. Kiểm tra cả số test bị bỏ qua nếu thiếu thư viện.
 
 ```powershell
 $python = ".\.venv\Scripts\python.exe"

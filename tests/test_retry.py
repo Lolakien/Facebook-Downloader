@@ -15,6 +15,7 @@ class RetryTests(unittest.IsolatedAsyncioTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.history = History(Path(tmp.name))
+        self.enterContext(patch("facebook_downloader.runlog.RUNS", self.history.output / "runs"))
         self.addCleanup(self.history.close)
         self.jobs = [(Media("photo", str(i)), "Demo") for i in (1, 2)]
         self.history.add(Media("photos", "9"), "Demo", [i for i, _ in self.jobs])

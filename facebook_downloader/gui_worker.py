@@ -2,6 +2,7 @@
 
 import asyncio
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from queue import SimpleQueue
@@ -10,22 +11,15 @@ from threading import Event, Thread
 from playwright.async_api import Error as BrowserError
 
 from .browser import MissingDependency, StopRun, guard, login, session
-from .cli import export_scan
 from .events import checkpoint, observer, pause_request, report
 from .history import History, profile_folder
-from .inputs import load_targets
 from .media import check_dependencies
 from .model import TABS, Media
 from .queue import brief, download
+from .scan_report import export_scan, scan_note
 from .scanner import collect
 
 SCAN, BOTH, RESUME = "Scan Only", "Scan & Download", "Resume"
-
-
-def parse(text):
-    if len(text.split()) != 1 or text.lower().count("https://") != 1:
-        raise ValueError("Enter one tab URL")
-    return load_targets([text.strip()])[0]
 
 
 @dataclass(frozen=True)
@@ -45,8 +39,7 @@ async def execute(context, job):
     source = job.source
     if job.mode != SCAN and TABS[source.kind] == "reel":
         check_dependencies()
-    history = History(job.root)
-    try:
+    with closing(History(job.root)) as history:
         history.destination(source)
         if job.mode == RESUME:
             records = []
@@ -59,12 +52,7 @@ async def execute(context, job):
             reason = "resume"
         else:
             records, reason = await collect(context, source, history, job.limit, None)
-        note = {
-            "idle": " · No new links, coverage uncertain",
-            "stalled": " · Scan stalled, partial results",
-            "limit": " · Limit reached",
-            "grid-end": " · Next section visible, coverage uncertain",
-        }.get(reason, "")
+        note = scan_note(reason)
         if job.mode == SCAN:
             export_scan(history, source, records)
             report("phase", "Scanned")
@@ -82,17 +70,18 @@ async def execute(context, job):
                 skipped.append(item)
                 report("item", item, "Skipped", path)
         errors = await download(
-            context, history, pending, source=source, skipped=skipped, scan_status=reason
+            context,
+            history,
+            pending,
+            source=source,
+            skipped=skipped,
+            scan_status=reason,
         )
-        return (
-            "Finished with errors"
-            if errors
-            else "Nothing pending"
-            if not pending
-            else "Finished"
-        ) + note
-    finally:
-        history.close()
+        if errors:
+            return "Finished with errors" + note
+        if not pending:
+            return "Nothing pending" + note
+        return "Finished" + note
 
 
 class Worker(Thread):
@@ -119,8 +108,9 @@ class Worker(Thread):
                 pass  # Loop already closed.
 
     def submit(self, job):
-        if self.ending or self.blocked:
+        if self.ending or self.blocked or self.commands is None:
             return
+        self.paused.clear()
         self.cancelled.clear()
         self._schedule(self.commands.put_nowait, job)
 
@@ -138,6 +128,7 @@ class Worker(Thread):
                 self.active.cancel()
         elif self.first is not None:
             self.first = None
+            self.paused.clear()
             self.cancelled.clear()
             self.send("done", "Stopped")
 
@@ -168,7 +159,10 @@ class Worker(Thread):
                 job, self.first = self.first, None
             else:
                 job = await self.commands.get()
+            if self.ending:
+                break
             if self.cancelled.is_set():
+                self.paused.clear()
                 self.cancelled.clear()
                 self.send("done", "Stopped")
                 continue
@@ -182,8 +176,6 @@ class Worker(Thread):
                 result = str(exc)
             except ValueError as exc:
                 result = brief(exc)
-            except StopRun:
-                raise
             except (OSError, sqlite3.Error, BrowserError) as exc:
                 result = type(exc).__name__ + " · Check browser or save location"
             finally:
@@ -207,12 +199,14 @@ class Worker(Thread):
                 if self.cancelled.is_set():
                     self._cancel_job()
                 await self._jobs(context)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - hold the session for inspection
                 # Stop automation on access or session errors. Only explicit logout
                 # or exit disposes the browser, so the user can inspect it.
                 if not self.ending:
                     self.blocked = True
-                    reason = str(exc) if isinstance(exc, StopRun) else type(exc).__name__
+                    reason = (
+                        str(exc) if isinstance(exc, StopRun) else type(exc).__name__
+                    )
                     self.send("blocked", reason)
                     await asyncio.Event().wait()
 
@@ -225,6 +219,10 @@ class Worker(Thread):
         except StopRun as exc:
             self.message = str(exc)
         except BrowserError:
-            self.message = "Chromium unavailable or disconnected. Check login and installation."
+            self.message = (
+                "Chromium unavailable or disconnected. Check login and installation."
+            )
         except Exception as exc:  # noqa: BLE001 - keep credentials and temporary URLs out of UI
-            self.message = f"{type(exc).__name__} · Check output folder and application setup"
+            self.message = (
+                f"{type(exc).__name__} · Check output folder and application setup"
+            )

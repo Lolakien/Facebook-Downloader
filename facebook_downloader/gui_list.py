@@ -1,8 +1,10 @@
 """Virtual media list. Extract thumbnails only for visible local files."""
 
 import subprocess
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import NamedTuple
 
 from PySide6.QtCore import (
     QAbstractTableModel,
@@ -15,6 +17,7 @@ from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableView
 
 from .history import quality_of
+from .model import Media
 
 COLORS = {
     "Completed": "#50dfad",
@@ -25,21 +28,42 @@ COLORS = {
 }
 
 
+FINAL_STATES = ("Completed", "Skipped", "Failed")
+ACTIVE_STATES = ("Downloading", "Retry")
+SAVED_STATES = ("Completed", "Skipped")
+
+
+class MediaRow(NamedTuple):
+    item: Media
+    state: str = "Pending"
+    detail: Path | str | None = None
+    progress: str = ""
+
+
 class MediaModel(QAbstractTableModel):
+    """Own both the rows and their counts so retries cannot inflate the totals."""
+
     def __init__(self):
         super().__init__()
-        self.rows = []
+        self.rows: list[MediaRow] = []
+        self.counts = Counter()
+        self.active = set()
         self.positions = {}
         self.cache = OrderedDict()
 
     def clear(self):
         self.beginResetModel()
         self.rows.clear()
+        self.counts.clear()
+        self.active.clear()
         self.positions.clear()
         self.cache.clear()
         self.endResetModel()
 
     def add(self, items):
+        items = list(
+            dict.fromkeys(item for item in items if item not in self.positions)
+        )
         if not items:
             return
         self.beginInsertRows(
@@ -47,15 +71,49 @@ class MediaModel(QAbstractTableModel):
         )
         for item in items:
             self.positions[item] = len(self.rows)
-            self.rows.append([item, "Pending", None, ""])
+            self.rows.append(MediaRow(item))
+        self.counts["Pending"] += len(items)
         self.endInsertRows()
 
     def update(self, item, status, detail=None, progress=""):
         i = self.positions.get(item)
         if i is None:
             return
-        self.rows[i] = [item, status, detail, progress]
+        previous = self.rows[i]
+        row = MediaRow(item, status, detail, progress)
+        if row == previous:
+            return
+        self.rows[i] = row
+        if previous.state == status and previous.detail == detail:
+            self.dataChanged.emit(self.index(i, 2), self.index(i, 2))
+            return
+        if previous.state != status:
+            self.counts[previous.state] -= 1
+            self.counts[status] += 1
+            if status in ACTIVE_STATES:
+                self.active.add(item)
+            else:
+                self.active.discard(item)
         self.dataChanged.emit(self.index(i, 0), self.index(i, 3))
+
+    def stop_active(self):
+        for item in tuple(self.active):
+            self.update(item, "Stopped")
+
+    def mark_scanned(self):
+        pending = self.counts["Pending"]
+        if not pending:
+            return
+        for index, row in enumerate(self.rows):
+            if row.state == "Pending":
+                self.rows[index] = row._replace(state="Scanned")
+        self.counts["Pending"] = 0
+        self.counts["Scanned"] += pending
+        self.dataChanged.emit(self.index(0, 3), self.index(len(self.rows) - 1, 3))
+
+    @property
+    def processed(self):
+        return sum(self.counts[state] for state in FINAL_STATES)
 
     def rowCount(self, parent):
         return 0 if parent.isValid() else len(self.rows)
@@ -68,8 +126,10 @@ class MediaModel(QAbstractTableModel):
             return ("Media", "Quality", "Progress", "Status")[col]
 
     def data(self, index, role):
+        if not index.isValid() or not 0 <= index.row() < len(self.rows):
+            return None
         item, state, detail, pct = self.rows[index.row()]
-        path = detail if state in ("Completed", "Skipped") else None
+        path = detail if state in SAVED_STATES else None
         col = index.column()
         if role == Qt.DisplayRole:
             if col == 0:
@@ -172,8 +232,10 @@ class MediaView(QTableView):
             start, min(self.proxy.rowCount(), start + self.height() // 54 + 2)
         ):
             index = self.proxy.mapToSource(self.proxy.index(i, 0))
+            if not index.isValid():
+                continue
             _item, state, path, _ = self.items.rows[index.row()]
-            if state not in ("Completed", "Skipped") or path in self.items.cache:
+            if state not in SAVED_STATES or path in self.items.cache:
                 continue
             self.current = path
             self.items.cache[path] = None
