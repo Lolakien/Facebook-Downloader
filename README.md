@@ -2,7 +2,13 @@
 
 Ứng dụng Windows để lưu Reels và Photos mà bạn có quyền tải và thu thập tự động. GUI nhận một URL tab mỗi lượt. CLI nhận nhiều tab từ dòng lệnh hoặc file UTF-8. Cả hai tải tuần tự và dùng chung lịch sử nếu chọn cùng thư mục gốc và cùng định danh profile.
 
-## Bản 1.1.1 · `fix/download-integrity`
+## Bản 1.1.2 · `fix/download-integrity`
+
+- Sửa lỗi `Cannot confirm photo viewer and ID` khi Facebook mở ảnh ở trang riêng. Ứng dụng đối chiếu ID trên trang, liên kết ảnh và tên file CDN khi có. Nếu thiếu ID trên ảnh, ứng dụng có thể nhận diện khung xem ảnh riêng hoặc đối chiếu đường dẫn ảnh với thông tin trang dù tham số chữ ký khác nhau.
+- Ứng dụng vẫn kiểm tra lại sau khi tải. Nếu chưa xác nhận được ảnh, dòng Retry và báo cáo ghi thêm lý do trong ngoặc, chẳng hạn `page ID mismatch` (trang chuyển sang ID khác) hoặc `multiple matching photos` (có nhiều ảnh cùng khớp).
+- Nếu đã quét Photos bằng bản 1.1.1, giữ URL tab và thư mục lưu cũ. Chọn **Resume** với **Limit = 2** để kiểm tra hai ảnh còn thiếu. Khi đã kiểm tra đúng nội dung ảnh, chuyển sang **Resume** với **Limit = All**.
+
+### Các chức năng từ bản 1.1.1
 
 - Trình quét đọc các nhóm con trong cùng thư viện Reels hoặc Photos. Khi hàng cuối vừa lọt vào màn hình, ứng dụng cuộn thêm để kích hoạt tải tiếp và theo dõi cả thanh tiến trình nằm ngay sau lưới. Nếu có dấu hiệu chuyển sang khối khác, ứng dụng chờ 12 lần kiểm tra ổn định theo mặc định. Thời gian chờ có thể bắt đầu lại khi có ID mới hoặc bố cục thay đổi.
 - Nếu bản cũ dừng sớm, chọn **Scan & Download** với **Limit = All** tại đúng thư mục cũ. **Resume** chỉ biết các ID từng được ghi vào lịch sử. Hãy kiểm tra riêng các ảnh cũ nghi bị lưu nhầm vì việc đối chiếu file với lịch sử không xác nhận được nội dung ảnh.

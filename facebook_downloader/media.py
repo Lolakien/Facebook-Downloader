@@ -228,51 +228,115 @@ def reel(item, name, output, cookies, stop):
 VIEWER = r"""expected => {
  const dialogs = [...document.querySelectorAll('[role="dialog"]')].filter(
     n => n.getClientRects().length && !n.closest('[hidden],[aria-hidden="true"]'));
- if (dialogs.length > 1) return null;
+ if (dialogs.length > 1) return "multiple dialogs";
  const modal = dialogs[0];
- const root = modal || document.querySelector('[role="main"],main') || document.body;
- const candidates = Array.from(root.querySelectorAll('img')).filter(img => {
-    const r=img.getBoundingClientRect();
-    return !img.closest('[hidden],[aria-hidden="true"]') &&
-        Math.max(r.width,r.height)>=180 && r.width>0 && r.height>0 &&
-        r.right>0 && r.left<innerWidth && r.bottom>0 && r.top<innerHeight &&
-        !img.closest('a[href], [role="navigation"], [role="complementary"]');
- });
- if (!candidates.length) return null;
- // A single image in main can be a placeholder or unrelated content.
- // Prefer an explicit ID. For a standalone viewer, require matching page
- // metadata as well as the image URL. Never resolve ambiguity by size.
- const tagged = i => i.closest('[data-fbid]')?.dataset.fbid;
- const linked = candidates.filter(i => tagged(i) === expected);
- let pool = linked;
- if (!linked.length) {
-    if (candidates.some(i => tagged(i) !== undefined)) return [];
-    if (modal) {
-        pool = candidates;
+ const root = modal || document.body;
+
+ // Match the actual ID, never a substring of a query string or a CDN signature.
+ function photoId(value) {
+    let url;
+    try { url = new URL(value, location.href); } catch { return null; }
+    if (url.protocol !== 'https:' || url.username || url.password ||
+        !['www.facebook.com','facebook.com','m.facebook.com'].includes(url.host)) return null;
+    const ids = url.searchParams.getAll('fbid');
+    if (/^\/photo(?:\.php)?\/?$/.test(url.pathname)) return ids.length === 1 ? ids[0] : null;
+    const path = url.pathname.match(/^\/[^/]+\/photos\/(?:[^/]+\/)?(\d+)\/?$/);
+    return path && (!ids.length || (ids.length === 1 && ids[0] === path[1])) ? path[1] : null;
+ }
+ if (photoId(location.href) !== expected) return "page ID mismatch";
+
+ function cdnId(value) {
+    let url;
+    try { url = new URL(value); } catch { return null; }
+    if (!url.hostname.endsWith('.fbcdn.net')) return null;
+    // Facebook's numeric photo filenames can identify an asset across resized copies.
+    return url.pathname.match(/\/\d+_(\d+)_\d+_[nos]\.(?:jpe?g|png|webp|avif)$/i)?.[1];
+ }
+ function sameImage(src, preview) {
+    if (src === preview) return true;
+    // Only ignore query parameters on the same static CDN image path.
+    let a, b;
+    try { a = new URL(src); b = new URL(preview); } catch { return false; }
+    return a.hostname.endsWith('.fbcdn.net') && a.origin === b.origin &&
+        a.pathname === b.pathname && /\.(?:jpe?g|png|webp|avif)$/i.test(a.pathname);
+ }
+ const candidates = [];
+ let conflict = false;
+ for (const img of root.querySelectorAll('img')) {
+    const r = img.getBoundingClientRect();
+    if (Math.max(r.width,r.height)<180 || !r.width || !r.height ||
+        r.right<=0 || r.left>=innerWidth || r.bottom<=0 || r.top>=innerHeight ||
+        img.closest('[hidden],[aria-hidden="true"],[role="navigation"],[role="complementary"],[role="grid"],[role="banner"]') ||
+        !img.checkVisibility({visibilityProperty:true, opacityProperty:true})) continue;
+    const link = img.closest('a[href]');
+    if (link && photoId(link.href) !== expected) continue;
+    const src = img.currentSrc || img.src;
+    const tag = img.closest('[data-fbid]')?.dataset.fbid;
+    const id = cdnId(src);
+    if ((tag !== undefined && tag !== expected) || (id && id !== expected)) {
+        conflict = true;
+        continue;
+    }
+    candidates.push({img, src, explicit: tag === expected || !!link || id === expected});
+ }
+ const meta = key => document.querySelector('meta[property="og:'+key+'"]')?.content;
+ const canonical = meta('url') || document.querySelector('link[rel="canonical"]')?.href;
+ const image = meta('image');
+ let pool = candidates.filter(c => c.explicit);
+ if (!pool.length) {
+    if (conflict) return "conflicting photo ID";
+    if (!candidates.length) return "no visible photo";
+    if (canonical && photoId(canonical) !== expected) return "metadata ID mismatch";
+    if (canonical && image) {
+        pool = candidates.filter(c => sameImage(c.src, image) || c.img.src === image);
+        if (!pool.length) return "metadata image mismatch";
     } else {
-        const meta = key => document.querySelector('meta[property="og:'+key+'"]')?.content;
-        const url = meta('url');
-        const image = meta('image');
-        if (!url || !image) return [];
-        let canonical;
-        try { canonical = new URL(url); } catch { return []; }
-        if (canonical.origin !== location.origin ||
-            !/^\/photo(?:\.php)?\/?$/.test(canonical.pathname) ||
-            canonical.searchParams.getAll('fbid').join(',') !== expected) return [];
-        pool = candidates.filter(i => (i.currentSrc || i.src) === image);
+        // A dedicated viewer can be a full page without a dialog or Open Graph tags.
+        pool = candidates.filter(c => c.img.matches(
+            '[data-imgperflogname="media_viewer_image"],[data-testid="theater-image"]'));
+        if (!pool.length && modal) pool = candidates;
+        if (!pool.length) return "no photo ID or viewer marker";
     }
  }
- if (pool.length !== 1) return [];
- const img = pool[0];
- if (img.closest('[aria-busy="true"]')) return null;
- if (!img.complete || !img.naturalWidth || !img.naturalHeight) return null;
- const choices=[{url:img.currentSrc||img.src,width:img.naturalWidth}];
+ if (pool.length !== 1) return "multiple matching photos";
+ const {img, src, explicit} = pool[0];
+ if (img.closest('[aria-busy="true"]') || !img.complete ||
+     !img.naturalWidth || !img.naturalHeight) return "photo loading";
+ const choices = [{url:src,width:img.naturalWidth}];
  for (const part of img.srcset.split(',')) {
-    const [url,w]=part.trim().split(/\s+/);
-    if (/^\d+w$/.test(w)) choices.push({url,width:parseInt(w)});
+    const [url,w] = part.trim().split(/\s+/);
+    const id = cdnId(url);
+    if (/^\d+w$/.test(w) && (!id || id === expected)) choices.push({url,width:parseInt(w)});
  }
- return {explicit: !!linked.length, choices: choices.sort((a,b)=>b.width-a.width)};
+ return {explicit, choices: choices.sort((a,b)=>b.width-a.width)};
 }"""
+
+
+async def confirmed_viewer(page, item):
+    previous = None
+    stable = 0
+    for _ in range(40):
+        viewer = await page.evaluate(VIEWER, item.id)
+        guard(page.context)
+        stable = stable + 1 if viewer == previous else 1
+        previous = viewer
+        if isinstance(viewer, dict):
+            # An untagged placeholder can appear before the actual photo.
+            if stable >= (2 if viewer["explicit"] else 5):
+                await check_access(page)
+                if parse_link(page.url) == item:
+                    return viewer
+                viewer = "page ID mismatch"
+                break
+        elif stable >= 10 and viewer not in (
+            "no visible photo", "photo loading", "multiple dialogs"
+        ):
+            break
+        await asyncio.sleep(0.4)
+        await check_access(page)
+    await check_access(page)
+    reason = viewer if isinstance(viewer, str) else "viewer not stable"
+    raise TemporaryFailure(f"Cannot confirm photo viewer and ID ({reason})")
 
 
 def image_host(url):
@@ -316,27 +380,7 @@ async def photo(context, item, name, output):
         if response and response.status in (408, 500, 502, 503, 504):
             raise TemporaryFailure(f"HTTP {response.status}")
         await check_access(page, response)
-        previous = None
-        stable = ambiguous = 0
-        for _ in range(40):
-            viewer = await page.evaluate(VIEWER, item.id)
-            guard(page.context)
-            stable = stable + 1 if viewer and viewer == previous else 0
-            previous = viewer
-            # A dialog can initially contain a different, untagged image.
-            # Let it settle before accepting the fallback without an ID.
-            if viewer and stable >= (1 if viewer["explicit"] else 4):
-                break
-            ambiguous = ambiguous + 1 if viewer == [] else 0
-            if ambiguous >= 10:
-                break
-            await asyncio.sleep(0.4)
-            await check_access(page)
-        else:
-            viewer = None
-        await check_access(page)
-        if parse_link(page.url) != item or not viewer:
-            raise TemporaryFailure("Cannot confirm photo viewer and ID")
+        viewer = await confirmed_viewer(page, item)
         choices = viewer["choices"]
         temporary = False
         for choice in choices:

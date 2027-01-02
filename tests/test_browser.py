@@ -521,3 +521,65 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(TemporaryFailure, "changed"):
             await photo(ctx, Media("photo", "5"), "demo", self.history.output)
         self.assertFalse(list(self.history.output.glob("*.png")))
+
+    async def test_photo_cdn_id_without_open_graph(self):
+        item = Media("photo", "12345678901234567")
+        target = f"https://scontent.xx.fbcdn.net/v/t39.1/100_{item.id}_200_n.jpg?size=large"
+        self.html = f"""<main>
+          <img width=300 src="{target}">
+          <img width=600 src="https://pic.fbcdn.net/100_9{item.id}_200_n.jpg">
+        </main>"""
+        ctx = self.photo_context()
+        path = await photo(ctx, item, "demo", self.history.output)
+        self.assertTrue(path.is_file())
+        ctx.request.get.assert_awaited_once()
+        self.assertEqual(ctx.request.get.await_args.args[0], target)
+
+    async def test_photo_standalone_viewer_outside_main(self):
+        self.html = """<main><img width=500 src="https://pic.fbcdn.net/other.png"></main>
+        <img data-imgperflogname="media_viewer_image" width=300
+             src="https://pic.fbcdn.net/target.png">"""
+        ctx = self.photo_context()
+        await photo(ctx, Media("photo", "5"), "demo", self.history.output)
+        self.assertEqual(ctx.request.get.await_args.args[0], "https://pic.fbcdn.net/target.png")
+
+    async def test_photo_metadata_allows_different_cdn_signatures(self):
+        self.html = """<link rel="canonical" href="https://m.facebook.com/demo/photos/a.1/5/">
+        <meta property="og:image" content="https://pic.fbcdn.net/path/target.jpg?sig=preview">
+        <main><img width=500 src="https://pic.fbcdn.net/path/target.jpg?sig=full">
+        <img width=500 src="https://pic.fbcdn.net/other/target.jpg?sig=full"></main>"""
+        ctx = self.photo_context()
+        await photo(ctx, Media("photo", "5"), "demo", self.history.output)
+        self.assertEqual(
+            ctx.request.get.await_args.args[0], "https://pic.fbcdn.net/path/target.jpg?sig=full"
+        )
+
+    async def test_photo_self_link_excludes_grid_and_other_ids(self):
+        self.html = """<main>
+        <div role="grid"><a href="/photo?fbid=5">
+            <img width=300 src="https://pic.fbcdn.net/thumbnail.jpg"></a></div>
+        <a href="/photo?fbid=55"><img width=500 src="https://pic.fbcdn.net/other.png"></a>
+        <a href="/photo/?fbid=5"><img width=300 src="https://pic.fbcdn.net/target.png"></a>
+        </main>"""
+        ctx = self.photo_context()
+        await photo(ctx, Media("photo", "5"), "demo", self.history.output)
+        self.assertEqual(ctx.request.get.await_args.args[0], "https://pic.fbcdn.net/target.png")
+
+    async def test_photo_rejects_conflicts_before_download(self):
+        marker = '<img data-imgperflogname="media_viewer_image" width=300'
+        cases = [
+            ("conflicting photo ID", f'{marker} src="https://pic.fbcdn.net/1_55_2_n.jpg?fbid=5">'),
+            ("multiple matching photos", f'{marker} src="https://pic.fbcdn.net/a.png">'
+             f'{marker} src="https://pic.fbcdn.net/b.png">'),
+            ("page ID mismatch", '<script>history.replaceState({}, "", "/photo/?fbid=6")</script>'
+             '<img data-fbid="5" width=300 src="https://pic.fbcdn.net/target.png">'),
+            ("metadata ID mismatch", '<meta property="og:url" content="/photo/?fbid=55">'
+             f'{marker} src="https://pic.fbcdn.net/target.png">'),
+        ]
+        for reason, html in cases:
+            with self.subTest(reason=reason):
+                self.html = f"<main>{html}</main>"
+                ctx = self.photo_context()
+                with self.assertRaisesRegex(TemporaryFailure, reason):
+                    await photo(ctx, Media("photo", "5"), "demo", self.history.output)
+                ctx.request.get.assert_not_awaited()
