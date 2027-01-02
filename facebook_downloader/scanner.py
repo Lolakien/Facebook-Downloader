@@ -9,7 +9,7 @@ from .model import TABS, parse_link, target_url
 # Re-evaluate the tab on every pass because React can replace its grid nodes.
 GRID = r"""kind => {
     const root = document.querySelector('[role="main"],main');
-    const empty = {links: [], busy:false, title:'', boundary:false, bottom:0};
+    const empty = {links: [], busy:false, title:'', boundary:false, marker:'', bottom:0, scrollY:window.scrollY};
     if (!root) return empty;
     const excluded = '[role="navigation"],[role="complementary"],[role="dialog"],header,aside,footer,[hidden],[aria-hidden="true"],[role="banner"]';
     const visible = n => !n.closest(excluded) && n.getClientRects().length > 0;
@@ -43,8 +43,10 @@ GRID = r"""kind => {
     if (!candidates.length) return empty;
     const first = candidates[0];
     if (!start && !first.closest('[role="grid"],[role="tabpanel"]')) return empty;
-    const nextHeading = headings.find(n => after(n,first) && headingBreak(n));
-    let grid = first.closest('[role="grid"],[role="tabpanel"],section,[role="region"]');
+    // A section/region may be just one batch inside a larger gallery.
+    // Prefer the explicit gallery, even when its first tile is nested.
+    const gallery = first.closest('[role="grid"]') || first.closest('[role="tabpanel"]');
+    let grid = gallery;
     if (!grid || !root.contains(grid)) {
         if (!start) return empty;
         // Facebook also renders plain div grids. Find the smallest wrapper
@@ -54,29 +56,42 @@ GRID = r"""kind => {
     }
     const gridLabel = (grid.getAttribute('aria-label') || '').trim().toLowerCase();
     if (suggested.test(gridLabel) || other.test(gridLabel)) return empty;
-    if (grid === root) {
+    if (grid === root && !gallery) {
         // A heading can be a sibling of the actual gallery.
         let group = first;
         while (group.parentElement !== root && !group.parentElement.contains(start))
             group = group.parentElement;
-        if (group === first && !nextHeading && !end) return empty;
+        if (group === first && !end) return empty;
         if (group !== first) grid = group;
     }
+    // Date headings within a grid are not footers. An unrelated sibling
+    // or an unknown heading can bound the search, but cannot confirm an end.
+    const dateGroup = /^(?:20\d\d|tháng \d{1,2}|january|february|march|april|may|june|july|august|september|october|november|december)(?:\s+20\d\d)?$/;
+    const nextHeading = headings.find(n => after(n,first) && headingBreak(n) &&
+        !(grid.contains(n) && dateGroup.test(label(n))));
     const tiles = candidates.filter(a => grid.contains(a) && (!nextHeading || after(nextHeading,a)));
     const next = candidates.find(a => !grid.contains(a) && after(a,grid));
     const boundary = !!(end || next || nextHeading);
+    const marker = end && !next && (!nextHeading || nextHeading === end) ? label(end) : '';
     const bottom = Math.max(...tiles.map(a => a.getBoundingClientRect().bottom));
-    const busy = grid.matches('[aria-busy="true"]') || [...grid.querySelectorAll('[role="progressbar"],[aria-busy="true"]')]
-        .some(n => visible(n) && (!end || after(end,n)) && (!nextHeading || after(nextHeading,n)));
-    return {links:tiles.map(a=>a.href), busy, bottom, boundary,
+    // The loader can be a sibling of the grid, just before the next section.
+    const busy = grid.matches('[aria-busy="true"]') ||
+        [...root.querySelectorAll('[role="progressbar"],[aria-busy="true"]')].some(n =>
+            visible(n) && (grid.contains(n) || after(n,first)) &&
+            (!end || after(end,n)) && (!nextHeading || after(nextHeading,n)) &&
+            (!next || after(next,n)));
+    return {links:tiles.map(a=>a.href), busy, bottom, boundary, marker, scrollY:window.scrollY,
             title:root.querySelector('h1')?.innerText?.split('\n')[0] || ''};
 }"""
 SCROLL = r"""({bottom,boundary}) => {
     const doc = document.scrollingElement;
     const atEnd = doc.scrollTop + innerHeight >= doc.scrollHeight - 5;
     const step = Math.floor(innerHeight * 0.8);
-    if (boundary && bottom <= innerHeight + 5) return true;
-    window.scrollBy(0, boundary ? Math.min(step, Math.ceil(bottom-innerHeight)) : step);
+    // Bring the last row into view far enough to trigger lazy loading
+    // without advancing through the following recommendations.
+    const remaining = Math.ceil(bottom - innerHeight * 0.8);
+    if (boundary && remaining <= 5) return true;
+    window.scrollBy(0, boundary ? Math.min(step, remaining) : step);
     return atEnd;
 }"""
 
@@ -113,6 +128,8 @@ async def collect(context, source, history, limit=None, name=None, *, delay=1.0,
     seen = {}
     idle = stalled = 0
     was_busy = new_since_scroll = False
+    previous_edge = None
+    furthest_scroll = 0
     try:
         response = await page.goto(target_url(source), wait_until="domcontentloaded")
         await check_access(page, response)
@@ -156,6 +173,18 @@ async def collect(context, source, history, limit=None, name=None, *, delay=1.0,
             # Wait another full interval after new IDs or the end of a busy
             # period, then check access and the grid again before scrolling.
             new_since_scroll = new_since_scroll or bool(fresh)
+            # Do not carry idle observations across a moving or replaced edge.
+            edge = (
+                snapshot["marker"], snapshot["boundary"],
+                snapshot["links"][-1:], round(snapshot["bottom"]),
+            )
+            # Only count forward progress toward a known row. Layout jitter
+            # or a growing unrelated feed must not reset the stall limit.
+            advancing = snapshot["bottom"] >= 0 and snapshot["scrollY"] > furthest_scroll + 5
+            furthest_scroll = max(furthest_scroll, snapshot["scrollY"])
+            if edge != previous_edge:
+                idle = 0
+            previous_edge = edge
             if fresh or snapshot["busy"] or was_busy:
                 idle = 0
             else:
@@ -173,15 +202,18 @@ async def collect(context, source, history, limit=None, name=None, *, delay=1.0,
                 new_since_scroll = False
                 idle = idle + 1 if at_end else 0
             was_busy = snapshot["busy"]
-            stalled = 0 if fresh else stalled + 1
-            if idle >= idle_limit or stalled >= 5 * idle_limit:
+            stalled = 0 if fresh or advancing else stalled + 1
+            # A footer may be rendered before the next batch. Allow a second
+            # quiet window before stopping there, still bounded by the stall cap.
+            quiet_limit = idle_limit * (2 if snapshot["boundary"] else 1)
+            if idle >= quiet_limit or stalled >= 5 * idle_limit:
                 if not seen:
                     raise ValueError(
                         "No matching links in the main grid. Check tab, login and visibility."
                     )
-                if idle >= idle_limit and snapshot["boundary"]:
+                if idle >= quiet_limit and snapshot["marker"]:
                     return list(seen.items()), "grid-end"
-                return list(seen.items()), "idle" if idle >= idle_limit else "stalled"
+                return list(seen.items()), "idle" if idle >= quiet_limit else "stalled"
             await asyncio.sleep(delay)
             await checkpoint()
             await check_access(page)

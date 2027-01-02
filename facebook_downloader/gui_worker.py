@@ -63,7 +63,7 @@ async def execute(context, job):
             "idle": " · No new links, coverage uncertain",
             "stalled": " · Scan stalled, partial results",
             "limit": " · Limit reached",
-            "grid-end": " · Grid end observed",
+            "grid-end": " · Next section visible, coverage uncertain",
         }.get(reason, "")
         if job.mode == SCAN:
             export_scan(history, source, records)

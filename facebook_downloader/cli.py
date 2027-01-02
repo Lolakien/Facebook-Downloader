@@ -55,7 +55,7 @@ async def run(args, targets, history):
                 continue
             scanned += len(records)
             print(f"{source.kind}: {len(records)} items ({reason})")
-            if reason in ("idle", "stalled"):
+            if reason in ("idle", "grid-end", "stalled"):
                 print("No more new links observed. Full coverage cannot be verified.")
                 if reason == "stalled":
                     scan_errors += 1

@@ -17,7 +17,7 @@ from playwright.async_api import async_playwright
 from facebook_downloader.browser import StopRun, login, session
 from facebook_downloader.cli import run
 from facebook_downloader.history import History
-from facebook_downloader.media import photo
+from facebook_downloader.media import TemporaryFailure, photo
 from facebook_downloader.model import Media
 from facebook_downloader.scanner import collect
 
@@ -372,7 +372,8 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         items, reason = await collect(
             self.context, Media("photos", "72"), self.history, delay=0.01, idle_limit=2
         )
-        self.assertEqual(reason, "grid-end")
+        # An unlabeled sibling is not evidence that the gallery ended.
+        self.assertEqual(reason, "idle")
         self.assertEqual([i.id for i, _ in items], ["7"])
 
     async def test_no_gallery_does_not_collect_suggestions(self):
@@ -400,3 +401,123 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(reason, "grid-end")
         self.assertEqual([i.id for i, _ in records], ["1", "2"])
+
+    async def test_batches_in_same_gallery_across_both_tabs(self):
+        for tab, title, path in (("photos", "Photos", "/photo/?fbid="),
+                                 ("reels_tab", "Reels", "/reel/")):
+            for role in ('role="grid"', 'role="tabpanel"', ''):
+                with self.subTest(tab=tab, role=role):
+                    self.html = f"""<main><h2>{title}</h2><div {role}>
+                    <section><a href="{path}5">one</a></section>
+                    <section><a href="{path}6">two</a></section>
+                    </div></main>"""
+                    source = Media(tab, "75")
+                    rows, reason = await collect(
+                        self.context, source, self.history, delay=.02, idle_limit=2
+                    )
+                    self.assertEqual([item.id for item, _ in rows], ["5", "6"])
+                    self.assertEqual(self.history.items(source), rows)
+                    self.assertEqual(reason, "idle")
+
+    async def test_scroll_last_row_in_view_triggers_next_batch(self):
+        self.html = """<main><div role="grid" id="tiles">
+        <a style="display:block;height:95vh" href="/reel/1">one</a></div>
+        <h2>Friends</h2><a href="/reel/99">friend</a><div style="height:80vh"></div>
+        </main><script>
+        addEventListener('scroll', () => tiles.insertAdjacentHTML('beforeend',
+          '<a href="/reel/2">two</a>'), {once:true});
+        </script>"""
+        rows, reason = await collect(
+            self.context, Media("reels_tab", "78"), self.history, delay=.04, idle_limit=2
+        )
+        self.assertEqual([item.id for item, _ in rows], ["1", "2"])
+        self.assertEqual(reason, "grid-end")
+
+    async def test_sibling_loader_before_suggestions(self):
+        self.html = """<main><h2>Reels</h2><div role="grid" id="tiles">
+        <section><a href="/reel/1">one</a></section></div>
+        <div role="progressbar" id="loader">loading</div>
+        <h2>Suggested</h2><a href="/reel/99">other</a></main>
+        <script>
+        setTimeout(() => {
+          tiles.insertAdjacentHTML('beforeend',
+            '<section><h3>December</h3><a href="/reel/2">two</a></section>');
+          loader.remove();
+        }, 700);
+        </script>"""
+        rows, reason = await collect(
+            self.context, Media("reels_tab", "76"), self.history, delay=.04, idle_limit=3
+        )
+        self.assertEqual([item.id for item, _ in rows], ["1", "2"])
+        self.assertEqual(reason, "grid-end")
+
+    async def test_scroll_through_large_grid_before_footer(self):
+        self.html = """<main><div role="grid" id="tiles">
+        <a style="display:block;height:9000px" href="/reel/1">one</a>
+        </div><h2>Friends</h2><a href="/reel/99">friend</a></main>
+        <script>
+        addEventListener('scroll', () => {
+          if (scrollY > 7400 && tiles.children.length === 1)
+            tiles.insertAdjacentHTML('beforeend','<a href="/reel/2">two</a>');
+        });
+        </script>"""
+        rows, reason = await collect(
+            self.context, Media("reels_tab", "77"), self.history, delay=.03, idle_limit=2
+        )
+        self.assertEqual([item.id for item, _ in rows], ["1", "2"])
+        self.assertEqual(reason, "grid-end")
+
+    def photo_context(self):
+        response = AsyncMock()
+        response.status = 200
+        response.ok = True
+        response.headers = {"content-type": "image/png"}
+        response.body.return_value = self.body
+        request = AsyncMock()
+        request.get.return_value = response
+        return SimpleNamespace(new_page=self.context.new_page, request=request)
+
+    async def test_late_photo_replaces_unrelated_candidate(self):
+        for index, root in enumerate(('main', 'div role="dialog"')):
+            with self.subTest(root=root):
+                self.html = f"""<{root} id="viewer">
+                <img width="300" src="https://pic.fbcdn.net/other.png">
+                <script>setTimeout(() => viewer.insertAdjacentHTML('beforeend',
+                '<img data-fbid="5" width="220" src="https://pic.fbcdn.net/target.png">'),
+                1200)</script>"""
+                ctx = self.photo_context()
+                path = await photo(ctx, Media("photo", "5"), f"demo{index}", self.history.output)
+                self.assertTrue(path.is_file())
+                ctx.request.get.assert_awaited_once()
+                self.assertEqual(ctx.request.get.await_args.args[0], "https://pic.fbcdn.net/target.png")
+
+    async def test_unidentified_main_image_is_never_requested(self):
+        self.html = '<main><img width=500 src="https://pic.fbcdn.net/other.png"></main>'
+        ctx = self.photo_context()
+        with self.assertRaises(TemporaryFailure):
+            await photo(ctx, Media("photo", "5"), "demo", self.history.output)
+        ctx.request.get.assert_not_awaited()
+
+    async def test_standalone_viewer_with_matching_metadata(self):
+        self.html = """<meta property="og:url" content="https://www.facebook.com/photo/?fbid=5">
+        <meta property="og:image" content="https://pic.fbcdn.net/target.png">
+        <main><img width=500 src="https://pic.fbcdn.net/other.png">
+        <img width=300 src="https://pic.fbcdn.net/target.png"></main>"""
+        ctx = self.photo_context()
+        await photo(ctx, Media("photo", "5"), "demo", self.history.output)
+        self.assertEqual(ctx.request.get.await_args.args[0], "https://pic.fbcdn.net/target.png")
+
+    async def test_viewer_changes_during_direct_request(self):
+        self.html = '<main><img data-fbid="5" width=300 src="https://pic.fbcdn.net/a.png"></main>'
+        ctx = self.photo_context()
+
+        async def change_viewer():
+            await self.context.pages[0].evaluate(
+                """document.querySelector('img').dataset.fbid = '6'"""
+            )
+            return self.body
+
+        ctx.request.get.return_value.body.side_effect = change_viewer
+        with self.assertRaisesRegex(TemporaryFailure, "changed"):
+            await photo(ctx, Media("photo", "5"), "demo", self.history.output)
+        self.assertFalse(list(self.history.output.glob("*.png")))

@@ -225,10 +225,10 @@ def reel(item, name, output, cookies, stop):
         )
 
 
-VIEWER = r"""() => {
+VIEWER = r"""expected => {
  const dialogs = [...document.querySelectorAll('[role="dialog"]')].filter(
     n => n.getClientRects().length && !n.closest('[hidden],[aria-hidden="true"]'));
- if (dialogs.length > 1) return [];
+ if (dialogs.length > 1) return null;
  const modal = dialogs[0];
  const root = modal || document.querySelector('[role="main"],main') || document.body;
  const candidates = Array.from(root.querySelectorAll('img')).filter(img => {
@@ -239,19 +239,39 @@ VIEWER = r"""() => {
         !img.closest('a[href], [role="navigation"], [role="complementary"]');
  });
  if (!candidates.length) return null;
- const id = new URL(location.href).searchParams.get('fbid');
- const linked = candidates.filter(i => i.closest('[data-fbid]')?.dataset.fbid === id);
- const pool = linked.length ? linked : candidates;
+ // A single image in main can be a placeholder or unrelated content.
+ // Prefer an explicit ID. For a standalone viewer, require matching page
+ // metadata as well as the image URL. Never resolve ambiguity by size.
+ const tagged = i => i.closest('[data-fbid]')?.dataset.fbid;
+ const linked = candidates.filter(i => tagged(i) === expected);
+ let pool = linked;
+ if (!linked.length) {
+    if (candidates.some(i => tagged(i) !== undefined)) return [];
+    if (modal) {
+        pool = candidates;
+    } else {
+        const meta = key => document.querySelector('meta[property="og:'+key+'"]')?.content;
+        const url = meta('url');
+        const image = meta('image');
+        if (!url || !image) return [];
+        let canonical;
+        try { canonical = new URL(url); } catch { return []; }
+        if (canonical.origin !== location.origin ||
+            !/^\/photo(?:\.php)?\/?$/.test(canonical.pathname) ||
+            canonical.searchParams.getAll('fbid').join(',') !== expected) return [];
+        pool = candidates.filter(i => (i.currentSrc || i.src) === image);
+    }
+ }
  if (pool.length !== 1) return [];
  const img = pool[0];
- if (img.closest('[data-fbid]') && !linked.length) return [];
+ if (img.closest('[aria-busy="true"]')) return null;
  if (!img.complete || !img.naturalWidth || !img.naturalHeight) return null;
  const choices=[{url:img.currentSrc||img.src,width:img.naturalWidth}];
  for (const part of img.srcset.split(',')) {
     const [url,w]=part.trim().split(/\s+/);
     if (/^\d+w$/.test(w)) choices.push({url,width:parseInt(w)});
  }
- return choices.sort((a,b)=>b.width-a.width);
+ return {explicit: !!linked.length, choices: choices.sort((a,b)=>b.width-a.width)};
 }"""
 
 
@@ -296,15 +316,28 @@ async def photo(context, item, name, output):
         if response and response.status in (408, 500, 502, 503, 504):
             raise TemporaryFailure(f"HTTP {response.status}")
         await check_access(page, response)
+        previous = None
+        stable = ambiguous = 0
         for _ in range(40):
-            choices = await page.evaluate(VIEWER)
+            viewer = await page.evaluate(VIEWER, item.id)
             guard(page.context)
-            if choices is not None:
+            stable = stable + 1 if viewer and viewer == previous else 0
+            previous = viewer
+            # A dialog can initially contain a different, untagged image.
+            # Let it settle before accepting the fallback without an ID.
+            if viewer and stable >= (1 if viewer["explicit"] else 4):
+                break
+            ambiguous = ambiguous + 1 if viewer == [] else 0
+            if ambiguous >= 10:
                 break
             await asyncio.sleep(0.4)
+            await check_access(page)
+        else:
+            viewer = None
         await check_access(page)
-        if parse_link(page.url) != item or not choices:
+        if parse_link(page.url) != item or not viewer:
             raise TemporaryFailure("Cannot confirm photo viewer and ID")
+        choices = viewer["choices"]
         temporary = False
         for choice in choices:
             guard(page.context)
@@ -323,6 +356,11 @@ async def photo(context, item, name, output):
                     temporary = True
                 if res.ok and res.headers.get("content-type", "").lower().startswith("image/"):
                     body = await res.body()
+                    await check_access(page)
+                    current = await page.evaluate(VIEWER, item.id)
+                    guard(page.context)
+                    if parse_link(page.url) != item or current != viewer:
+                        raise TemporaryFailure("Photo changed during download")
                     break
             finally:
                 await res.dispose()

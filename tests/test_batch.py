@@ -112,6 +112,7 @@ class BatchTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await run(args, sources, self.history), 0)
             login.assert_awaited_once()
             self.assertIn("Selected=200 Saved=200 Skipped=0 Errors=0", log.getvalue())
+            self.assertIn("Full coverage cannot be verified", log.getvalue())
             self.assertEqual(worker.await_count, 200)
             self.assertEqual(len(list(self.root.glob("Profile_*/Photos"))), 100)
             self.assertTrue((self.root / "Profile_1/Photos/500.jpg").is_file())

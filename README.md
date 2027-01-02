@@ -2,7 +2,13 @@
 
 Ứng dụng Windows để lưu Reels và Photos mà bạn có quyền tải và thu thập tự động. GUI nhận một URL tab mỗi lượt. CLI nhận nhiều tab từ dòng lệnh hoặc file UTF-8. Cả hai tải tuần tự và dùng chung lịch sử nếu chọn cùng thư mục gốc và cùng định danh profile.
 
-## Bản 1.1.0 · `fix/download-integrity`
+## Bản 1.1.1 · `fix/download-integrity`
+
+- Trình quét đọc các nhóm con trong cùng thư viện Reels hoặc Photos. Khi hàng cuối vừa lọt vào màn hình, ứng dụng cuộn thêm để kích hoạt tải tiếp và theo dõi cả thanh tiến trình nằm ngay sau lưới. Nếu có dấu hiệu chuyển sang khối khác, ứng dụng chờ 12 lần kiểm tra ổn định theo mặc định. Thời gian chờ có thể bắt đầu lại khi có ID mới hoặc bố cục thay đổi.
+- Nếu bản cũ dừng sớm, chọn **Scan & Download** với **Limit = All** tại đúng thư mục cũ. **Resume** chỉ biết các ID từng được ghi vào lịch sử. Hãy kiểm tra riêng các ảnh cũ nghi bị lưu nhầm vì việc đối chiếu file với lịch sử không xác nhận được nội dung ảnh.
+- Khi tải ảnh, app ưu tiên ID khớp. Nếu thiếu ID trên ảnh, app kiểm tra thông tin trang và đường dẫn ảnh hoặc chờ một ảnh duy nhất ổn định trong hộp thoại. App kiểm tra lại sau khi nhận dữ liệu và báo lỗi nếu ảnh thay đổi hoặc không xác định được ảnh cần lưu.
+
+### Các chức năng từ bản 1.1.0
 
 - **Pause / Continue** tạm dừng và tiếp tục ở ranh giới bước quét, kiểm tra lịch sử hoặc file. **Stop** hủy công việc, giữ Chromium. Lượt tải hoặc xác minh đang chạy có thể cần kết thúc trước. **Log out** và thoát ứng dụng đóng phiên cục bộ.
 - Khi gặp HTTP 429, yêu cầu xác minh hoặc ba lần tải Reel liên tiếp bị 403, chương trình dừng. Xem Chromium để kiểm tra tài khoản. Thiếu FFmpeg chỉ ảnh hưởng job cần video, có thể chuyển sang Photos hoặc Scan Only trên GUI.
@@ -165,7 +171,7 @@ Mỗi dòng bên dưới là một lệnh độc lập. Chọn lệnh phù hợp
 - Mỗi nguồn được quét rồi xử lý theo thứ tự nhập. GUI và CLI tải từng Reel hoặc từng ảnh một. Limit = All vẫn xử lý toàn bộ danh sách. Ảnh được mở từng trang rồi tải trực tiếp từ CDN theo phiên bản lớn nhất tìm được trong trình xem ảnh. Có thể chỉ định tên bằng `--name "Demo"` và thư mục bằng `--output "D:\Media"`.
 - Tên file có dạng `Demo-1080p-123.mp4` hoặc `Demo-2048x1365-456.jpg`. Video lấy cạnh ngắn từ ffprobe. Ảnh lấy kích thước pixel từ Pillow. Khi thiếu tên, chương trình dùng tên dự phòng. Không ghi đè file đã có cùng tên.
 - Chương trình đối chiếu file với lịch sử trước khi bỏ qua. Dùng Ctrl+C để dừng. `--resume` khởi động lại các mục chưa hoàn tất từ đầu file. Nếu bị ngắt lúc quét, chạy lại lệnh thường để tìm cả các mục chưa thấy.
-- `limit` nghĩa là đã đủ số mục yêu cầu, tính cả mục đã tải. Khi dùng `--resume`, giới hạn chỉ tính các mục còn thiếu. `idle` nghĩa là đã tới cuối trang và nhiều lần không thấy ID mới. `stalled` nghĩa là trang không tiến triển. Hai trạng thái cuối đều không chứng minh đã lấy đủ. Chương trình chờ danh sách đầu trang ổn định khoảng một giây (tối đa khoảng ba giây chờ) trước khi chọn ID. Facebook vẫn có thể đổi thứ tự giữa các lần quét. Tab Photos có thể gồm ảnh được gắn thẻ và không tự duyệt từng album con.
+- `limit` nghĩa là đã đủ số mục yêu cầu, tính cả mục đã tải. Khi dùng `--resume`, giới hạn chỉ tính các mục còn thiếu. `idle` nghĩa là nhiều lần không thấy ID mới và chưa xác định được điểm cuối. `stalled` nghĩa là trang không tiến triển. Hai trạng thái cuối đều không chứng minh đã lấy đủ. Chương trình chờ danh sách đầu trang ổn định khoảng một giây (tối đa khoảng ba giây chờ) trước khi chọn ID. Facebook vẫn có thể đổi thứ tự giữa các lần quét. Tab Photos có thể gồm ảnh được gắn thẻ và không tự duyệt từng album con.
 - Khi hết phiên hoặc gặp giới hạn truy cập, kiểm tra tài khoản trong Facebook và chỉ chạy lại khi được phép. Chương trình không tự giải xác minh. Nếu không lấy được ảnh hoặc Reel, giao diện Facebook, quyền truy cập hoặc khả năng tương thích của yt-dlp có thể là nguyên nhân.
 - Với cả Reels và Photos, trình quét giữ khoảng chờ 1 giây sau khi cuộn. Khi thấy ID mới hoặc lưới vừa hết trạng thái đang tải, trình quét chờ thêm 1 giây và kiểm tra lại trước khi cuộn tiếp. Nếu đã đạt `--limit`, trình quét trả kết quả ngay. Khoảng chờ này không thay đổi tốc độ tải file và không bảo đảm tránh được giới hạn tài khoản.
 - Khi lệnh kết thúc, app đóng phiên tạm và trình duyệt. Lần sau app không dùng lại cookie hoặc bộ nhớ trang của phiên đó. Hồ sơ cũ ở `%LOCALAPPDATA%\FacebookDownloader\Chromium` được giữ nguyên và không còn được dùng. Đóng trình duyệt không đảm bảo thu hồi phiên phía Facebook. yt-dlp vẫn nhận thông tin phiên trong bộ nhớ khi tải Reel. Không chia sẻ thư mục hồ sơ hoặc dữ liệu riêng tư.
@@ -186,7 +192,7 @@ python -m facebook_downloader $reels $photos
 
 ## Phạm vi quét Photos và Reels
 
-Trình quét tìm lưới media theo cấu trúc trang và tiêu đề tiếng Việt hoặc tiếng Anh. Khi phát hiện khối khác ở dưới, ứng dụng chờ lưới ngừng bổ sung ID trước khi báo `grid-end`. Mốc này không đảm bảo đã lấy đủ. Nếu giao diện khác hoặc không xác định được lưới, hãy kiểm tra bằng lệnh sau trước khi tải.
+Trình quét tìm lưới media theo cấu trúc trang và tiêu đề tiếng Việt hoặc tiếng Anh. Trạng thái `grid-end` trong log cho biết ứng dụng đã nhận diện tiêu đề của phần tiếp theo và lưới đã ổn định. GUI hiển thị **Next section visible, coverage uncertain**. Một liên kết nằm ngoài lưới chưa đủ để kết luận đã tới cuối thư viện. Cả GUI và CLI đều cảnh báo khi chưa xác nhận được đã quét đủ. Nếu giao diện khác hoặc không xác định được lưới, hãy kiểm tra bằng lệnh sau trước khi tải.
 
 ```powershell
 python -m facebook_downloader --scan-only $photos $reels

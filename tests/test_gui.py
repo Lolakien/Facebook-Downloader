@@ -154,6 +154,8 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(
                     [int(m.text()) for m in w.metrics], expected, w.status.text()
                 )
+                if index != 2:
+                    self.assertIn("coverage uncertain", w.status.text())
                 if index == 0:
                     self.assertTrue(list(self.root.glob("*.txt")))
                 if expected[0] == 0:
