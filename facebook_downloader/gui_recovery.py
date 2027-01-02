@@ -91,7 +91,12 @@ class RecoveryDialog(QDialog):
             status = (
                 f"Last saved progress   {task.completed:,} / {task.total:,}   ·   "
                 f"Remaining   {task.total - task.completed:,}\n"
-                "Files will be verified again. An incomplete file starts from the beginning."
+                "Files will be verified again. "
+            )
+            status += (
+                "Partial Reels will resume if the server confirms the same stream. Otherwise the stream will restart."
+                if job.source.kind == "reels_tab"
+                else "Incomplete photos will restart."
             )
         self.details.setText(
             f"{job.mode}   ·   Limit {job.limit or 'All'}\n{job.root / job.folder}\n\n{status}"
@@ -101,7 +106,7 @@ class RecoveryDialog(QDialog):
         answer = QMessageBox.question(
             self,
             "Discard task?",
-            "Remove this recovery entry? Files and download history will be kept.",
+            "Remove this task and its temporary cache? Saved files and download history will be kept.",
             QMessageBox.Yes | QMessageBox.No,
             QMessageBox.No,
         )

@@ -12,12 +12,12 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from PIL import Image
-from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
 from .browser import MissingDependency, StopRun, check_access, guard, watch_access
 from .events import report
 from .model import ROOT, clean_name, parse_link
+from .partial import ReelYoutubeDL as YoutubeDL
 from .verify import verify_video
 
 
@@ -183,6 +183,7 @@ def reel(item, name, output, cookies, stop):
         }
         try:
             with YoutubeDL(opts) as ydl:
+                ydl.expected_id = item.id
                 scoped_session(ydl, cookies)
                 data = ydl.extract_info(item.url, download=True)
         except DownloadError as exc:

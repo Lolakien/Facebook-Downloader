@@ -2,19 +2,28 @@
 
 Ứng dụng Windows để lưu Reels và Photos mà bạn có quyền tải và thu thập tự động. GUI nhận một URL tab mỗi lượt. CLI nhận nhiều tab từ dòng lệnh hoặc file UTF-8. Cả hai tải tuần tự và dùng chung lịch sử nếu chọn cùng thư mục gốc và cùng định danh profile.
 
-## Bản 1.2.0 · Khôi phục tác vụ trên GUI
+## Bản 1.3.0 · Tải tiếp Reel đang dở trên GUI
 
-Từ phiên bản này, **Scan & Download** và **Resume** trên GUI lưu tác vụ trước khi mở Chromium. Khi bạn dừng, đóng app, mất kết nối hoặc gặp lỗi, lần mở tiếp theo sẽ hiển thị **Unfinished Downloads** nếu tác vụ còn lưu. **Scan Only** và CLI giữ cách hoạt động cũ.
+Mở **Unfinished Downloads → Resume** và đăng nhập lại khi Chromium yêu cầu. App lấy liên kết tải mới, kiểm tra phần đã lưu rồi yêu cầu máy chủ gửi phần còn thiếu. **Resumed at …%** cho biết vị trí tiếp tục của từng luồng. Video và âm thanh có thể có tiến độ khác nhau.
+
+- App kiểm tra SHA-256 của phần đã lưu, định dạng, máy chủ, đường dẫn, ETag mạnh, kích thước và phạm vi byte trả về. Tham số chữ ký trong URL có thể thay đổi. Nếu máy chủ bỏ qua yêu cầu hoặc dữ liệu không khớp, app tải lại luồng đó từ đầu. App vẫn dừng hoặc báo lỗi theo quy tắc truy cập khi gặp 401, 403 hay 429.
+- Tính năng áp dụng cho các luồng HTTP(S) trực tiếp có đủ thông tin xác minh. Luồng phân mảnh, luồng thiếu thông tin xác minh và ảnh đang tải dở sẽ bắt đầu lại. CLI giữ nguyên cách tải cũ.
+- **Stop**, đóng app và **Later** giữ bộ nhớ tạm của tác vụ. Nếu tiến trình bị tắt đột ngột, app dùng mốc đã ghi an toàn gần nhất. Mở một lượt mới bằng **Start** sẽ tạo tác vụ riêng.
+- App lưu bản tạm của từng luồng trong thư mục `reel-parts-<mã tác vụ>` cạnh `recovery.sqlite3`. Cần thêm dung lượng trên ổ chứa dữ liệu ứng dụng. App dọn bản tạm sau khi xác nhận lưu thành công hoặc khi bạn chọn **Discard Task**. Bộ nhớ tạm không lưu cookie, mật khẩu hay URL tải có chữ ký. Các file `.part` cũ trong thư mục `tmp...` không có thông tin đối chiếu nên app giữ nguyên và không dùng để ghép.
+
+### Khôi phục tác vụ trên GUI từ bản 1.2.0
+
+**Scan & Download** và **Resume** trên GUI lưu tác vụ trước khi mở Chromium. Khi bạn dừng, đóng app, mất kết nối hoặc gặp lỗi, lần mở tiếp theo sẽ hiển thị **Unfinished Downloads** nếu tác vụ còn lưu. **Scan Only** và CLI giữ cách hoạt động cũ.
 
 1. Chọn đúng profile, tab và thư mục lưu. **Resume** mở lại tác vụ đó. Đăng nhập thủ công khi Chromium yêu cầu. Nếu đang có phiên đăng nhập hợp lệ, app dùng lại phiên đó.
 2. **Later** đóng hộp thoại và giữ nguyên danh sách. Dùng nút **Unfinished** ở đầu cửa sổ để quay lại. Nếu muốn khôi phục đúng lô đã chọn, dùng nút này thay vì tạo lượt mới bằng **Start**.
-3. **Discard Task** yêu cầu xác nhận và chỉ bỏ mục khôi phục. File đã tải, file tạm và `history.sqlite3` vẫn được giữ nguyên.
+3. **Discard Task** yêu cầu xác nhận trước khi bỏ tác vụ và bộ nhớ tạm riêng của nó. File đã tải và `history.sqlite3` vẫn được giữ nguyên.
 
-Sau khi quét xong, app lưu danh sách ID theo thứ tự trước khi tải file đầu tiên. Nếu chọn 3 ID và 2 file còn hợp lệ, app chỉ tải ID còn thiếu. Số đã hoàn thành trong hộp thoại là số ghi nhận lần cuối. Khi tiếp tục, app kiểm tra lại từng file với lịch sử. File đang tải dở được tải lại từ đầu. App chưa tiếp tục theo byte từ file `.part`.
+Sau khi quét xong, app lưu danh sách ID theo thứ tự trước khi tải file đầu tiên. Nếu chọn 3 ID và 2 file còn hợp lệ, app chỉ tải ID còn thiếu. Số đã hoàn thành trong hộp thoại là số ghi nhận lần cuối. Khi tiếp tục, app kiểm tra lại từng file với lịch sử.
 
 Nếu bị ngắt trước khi chốt danh sách ID, **Scan & Download** quét lại tab từ đầu theo Limit cũ, còn **Resume** đọc lại các mục chưa hoàn tất trong lịch sử. Thứ tự Facebook có thể thay đổi. Khi toàn bộ lô đã hoàn tất, mục khôi phục sẽ tự biến mất. Nếu ổ lưu trữ bị ngắt kết nối, hãy kết nối lại ổ trước khi Resume.
 
-App lưu thông tin tác vụ trong `recovery.sqlite3` tại thư mục dữ liệu ứng dụng cục bộ của người dùng. Dữ liệu gồm URL tab chuẩn hóa, đường dẫn lưu, chế độ, Limit, thời điểm, danh sách ID và tiến độ. App không lưu mật khẩu, cookie hay URL tải tạm vào đây. Tác vụ từ phiên bản cũ chưa có mục khôi phục. Để tải tiếp các mục cũ, chọn **Resume** trên màn hình chính với cùng URL tab và Save Location.
+App lưu thông tin tác vụ trong `recovery.sqlite3` tại thư mục dữ liệu ứng dụng cục bộ của người dùng. Dữ liệu gồm URL tab chuẩn hóa, đường dẫn lưu, chế độ, Limit, thời điểm, danh sách ID và tiến độ. App không lưu mật khẩu, cookie hay URL tải tạm vào đây. Tác vụ trước bản 1.2.0 chưa có mục khôi phục. Tác vụ lưu bằng bản 1.2.0 vẫn giữ danh sách ID, nhưng chưa có bộ nhớ tạm theo byte. Để tải tiếp các mục cũ, chọn **Resume** trên màn hình chính với cùng URL tab và Save Location.
 
 ### Bản 1.1.4 · `refactor/desktop-scan-cleanup`
 
@@ -75,7 +84,7 @@ Mỗi ID trong lượt tải thuộc một nhóm khi kết thúc. **Selected = S
 Yêu cầu Python 3.11 trở lên. Chạy trong thư mục chứa các dự án.
 
 ```powershell
-git clone --branch feature/session-recovery https://github.com/Lolakien/Facebook-Downloader.git
+git clone --branch feature/partial-file-resume https://github.com/Lolakien/Facebook-Downloader.git
 Set-Location Facebook-Downloader
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[gui]"
@@ -85,7 +94,7 @@ Get-Command ffmpeg, ffprobe
 
 Nếu chỉ dùng CLI, thay `".[gui]"` bằng `.` trong lệnh cài gói. Nếu thiếu FFmpeg, cài bằng `winget install --id Gyan.FFmpeg -e`, sau đó mở lại PowerShell trong thư mục dự án và kiểm tra lại hai lệnh. Chỉ tải ảnh hoặc quét URL thì không cần FFmpeg.
 
-Để cập nhật bản đã clone, chạy `git fetch origin`, `git switch feature/session-recovery` rồi `git pull --ff-only origin feature/session-recovery`, sau đó chạy lại hai lệnh cài gói và Chromium.
+Để cập nhật bản đã clone, chạy `git fetch origin`, `git switch feature/partial-file-resume` rồi `git pull --ff-only origin feature/partial-file-resume`, sau đó chạy lại hai lệnh cài gói và Chromium.
 
 ## GUI cho Windows
 
@@ -99,8 +108,8 @@ python -m facebook_downloader.gui
 Khi môi trường ảo đang bật, chỉ cần chạy lệnh thứ hai. Có thể dùng `fb-gui` trong môi trường đã cài gói. CLI vẫn dùng được riêng.
 
 1. Dán đúng một URL tab Reels hoặc Photos theo bảng bên dưới. Kiểm tra **Save Location** và **Folder Name**. Khi đã có dữ liệu, chọn lại thư mục gốc và dùng cùng kiểu URL (ID hoặc username) để khớp với lịch sử cũ. GUI giữ cấu trúc `Profile_<ID hoặc username>/Reels` và `Profile_<ID hoặc username>/Photos`.
-2. Chọn chế độ và **Limit** (0 hiển thị All). **Scan Only** ghi danh sách TXT tại Save Location. **Scan & Download** quét rồi tải. **Resume** đọc các mục còn thiếu của tab từ SQLite, khởi động lại từng file chưa hoàn tất. **Open Folder** mở nơi lưu kết quả của chế độ đang chọn.
-3. **Start** sẽ mở Chromium khi chưa đăng nhập. Có thể bấm **Log in** trước. Đăng nhập thủ công và giữ Chromium mở. Các lượt chạy trong GUI dùng chung phiên tạm. **Stop** hủy tác vụ hiện tại và giữ Chromium mở. Nếu đang chờ đăng nhập, **Stop** hủy tác vụ đã xếp hàng. Khi tác vụ đã dừng, có thể bấm **Start** hoặc chọn **Resume** trong cùng phiên. Công cụ có thể phải chờ phần tải nền hoặc ghi file hoàn tất. Tab làm việc tạm sẽ đóng khi tác vụ kết thúc. Chỉ **Log out** hoặc đóng ứng dụng mới chủ động đóng phiên Chromium cục bộ. Khi có cảnh báo truy cập, ứng dụng giữ cửa sổ để bạn kiểm tra và khóa **Start**. Hãy kiểm tra tài khoản và chỉ đăng nhập lại khi được phép.
+2. Chọn chế độ và **Limit** (0 hiển thị All). **Scan Only** ghi danh sách TXT tại Save Location. **Scan & Download** quét rồi tải. **Resume** trên màn hình chính đọc các mục còn thiếu của tab từ SQLite. Để dùng lại phần Reel đã tải dở, chọn **Unfinished → Resume**. **Open Folder** mở nơi lưu kết quả của chế độ đang chọn.
+3. **Start** sẽ mở Chromium khi chưa đăng nhập. Có thể bấm **Log in** trước. Đăng nhập thủ công và giữ Chromium mở. Các lượt chạy trong GUI dùng chung phiên tạm. **Stop** hủy tác vụ hiện tại và giữ Chromium mở. Nếu đang chờ đăng nhập, **Stop** hủy tác vụ đã xếp hàng. Khi tác vụ đã dừng, có thể chọn **Unfinished → Resume** trong cùng phiên. Công cụ có thể phải chờ phần tải nền hoặc ghi file hoàn tất. Tab làm việc tạm sẽ đóng khi tác vụ kết thúc. Chỉ **Log out** hoặc đóng ứng dụng mới chủ động đóng phiên Chromium cục bộ. Khi có cảnh báo truy cập, ứng dụng giữ cửa sổ để bạn kiểm tra và khóa **Start**. Hãy kiểm tra tài khoản và chỉ đăng nhập lại khi được phép.
 4. Khi quét, ứng dụng hiển thị số ID đã thấy. Tiến độ tổng sau quét tính cả mục đã bỏ qua và mục lỗi. Tốc độ và phần trăm từng luồng Reel phụ thuộc vào dữ liệu yt-dlp cung cấp. Ảnh hiển thị trạng thái. Thumbnail lấy từ file cục bộ bằng FFmpeg khi hàng đó xuất hiện trên màn hình và tác vụ đã kết thúc hoặc dừng.
 5. **Settings** lưu tùy chỉnh theo người dùng Windows. Ảnh nền được sao chép nguyên định dạng vào `%LOCALAPPDATA%\Facebook Downloader\background\wallpaper.img`. Solid Color giữ bản sao. Reset Default xóa bản sao. Ảnh thay thế chỉ được áp dụng sau khi đọc thành công.
 

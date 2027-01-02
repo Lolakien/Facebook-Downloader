@@ -530,6 +530,11 @@ class Window(QWidget):
                 self.model.mark_scanned()
         elif key == "found":
             self.model.add(args[0])
+        elif key == "resumed":
+            reel_id, offset, total = args
+            self.status.setText(f"Reel {reel_id} · Resumed at {offset / total:.0%}")
+        elif key == "restarted":
+            self.status.setText(f"Reel {args[0]} · Restarting stream")
         elif key == "transfer":
             item, n, total, speed = args
             if item in self.speeds:
@@ -547,6 +552,7 @@ class Window(QWidget):
             if item not in self.model.positions:
                 return
             if state == "Downloading":
+                self.status.setText(self.phase)
                 self.speeds[item] = 0
             else:
                 self.speeds.pop(item, None)

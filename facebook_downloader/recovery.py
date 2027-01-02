@@ -11,6 +11,7 @@ from .events import observer
 from .history import profile_folder
 from .inputs import parse_target
 from .model import TABS, Media, target_url
+from .partial import active_cache, clear_cache
 
 SCAN, BOTH, RESUME = "Scan Only", "Scan & Download", "Resume"
 
@@ -96,10 +97,15 @@ class Ticket:
     path: Path
     key: int
 
+    @property
+    def cache(self):
+        return self.path.parent / f"reel-parts-{self.key}"
+
     def discard(self):
-        # Never remove history, downloads or partial files.
+        # Only remove this ticket's private cache after committing the deletion.
         with database(self.path) as db:
             db.execute("DELETE FROM tasks WHERE id=?", (self.key,))
+        clear_cache(self.cache)
 
     def pin(self, records):
         """Freeze membership and order before the first transfer, including Limit."""
@@ -161,14 +167,17 @@ class Ticket:
         def on_event(event, *args):
             nonlocal completed
             if event == "item" and args[1] == "Completed":
+                clear_cache(self.cache, args[0])
                 completed += 1
                 update()
             if forward:
                 forward(event, *args)
 
         update()
+        cache_token = active_cache.set(self.cache)
         token = observer.set(on_event)
         try:
             yield
         finally:
             observer.reset(token)
+            active_cache.reset(cache_token)
